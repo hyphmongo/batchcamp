@@ -33,7 +33,7 @@ const handleTabRemoved = async (tabId: number) => {
     const storage = await store.get();
 
     if (tabId === storage.tabId) {
-      await store.set({ tabId: null, items: [] });
+      await store.set({ tabId: null });
       setDownloadShelfEnabled(true);
     }
   } catch (error) {
@@ -54,8 +54,11 @@ const errorName = (error: unknown): string =>
   error instanceof Error && error.name.length > 0 ? error.name : "unknown";
 
 const mergeItems = (existing: Item[], incoming: Item[]): Item[] => {
-  const seen = new Set(existing.map((item) => item.id));
-  return [...existing, ...incoming.filter((item) => !seen.has(item.id))];
+  const merged = new Map(existing.map((item) => [item.id, item]));
+  for (const item of incoming) {
+    merged.set(item.id, item);
+  }
+  return [...merged.values()];
 };
 
 const persistItems = async (items: Item[]): Promise<void> => {

@@ -529,12 +529,12 @@ describe("managed tab navigated to another page", () => {
 describe("managed tab lifecycle", () => {
   const removeTab = (tabId: number) => mocks.onRemovedListener.current?.(tabId);
 
-  it("clears the stored tab and items when the managed tab is closed", async () => {
+  it("forgets the managed tab but keeps undelivered items when it is closed", async () => {
     mocks.storeGet.mockResolvedValue({ tabId: 7, items: [makeItem("a")] });
 
     await removeTab(7);
 
-    expect(mocks.storeSet).toHaveBeenCalledWith({ tabId: null, items: [] });
+    expect(mocks.storeSet).toHaveBeenCalledWith({ tabId: null });
     expect(setUiOptions).toHaveBeenCalledWith({ enabled: true });
   });
 

@@ -1,8 +1,9 @@
 import type PQueue from "p-queue";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { parseMessage } from "@/messages";
 import { track } from "@/shared/analytics";
 import { captureError } from "@/shared/error-handler";
+import { makeItemId } from "@/shared/id";
 import { pendingItemsSelector, resolvedItemsSelector } from "@/tab/selectors";
 import { browserAdapter } from "@/tab/services/browser-adapter";
 import { download } from "@/tab/services/downloader";
@@ -90,7 +91,12 @@ const queuePendingItems = (queue: PQueue, pendingItems: Item[]) => {
   }
 };
 
+const confirmDelivery = () =>
+  browserAdapter.runtime.sendMessage({ type: "items-delivered" });
+
 export const useDownloadMessageListener = ({ queue }: DownloadContext) => {
+  const heldForSetup = useRef(new Set<string>());
+
   useEffect(() => {
     const handler = (rawMessage: unknown) => {
       const message = parseMessage(rawMessage);
@@ -100,9 +106,12 @@ export const useDownloadMessageListener = ({ queue }: DownloadContext) => {
       void (async () => {
         try {
           const state = useStore.getState();
-          const pickedFormat = message.items.find(
-            (item) => item.format,
-          )?.format;
+          const heldKey = (item: Item) =>
+            makeItemId(item.id, item.format ?? state.config.format);
+          const items = message.items.filter(
+            (item) => !heldForSetup.current.has(heldKey(item)),
+          );
+          const pickedFormat = items.find((item) => item.format)?.format;
           if (
             pickedFormat &&
             !state.config.hasOnboarded &&
@@ -111,13 +120,17 @@ export const useDownloadMessageListener = ({ queue }: DownloadContext) => {
             state.setConfig({ ...state.config, format: pickedFormat });
           }
           track("download_batch_started", {
-            count: message.items.length,
+            count: items.length,
             format: useStore.getState().config.format,
           });
-          useStore.getState().addPendingItems(message.items);
-          await browserAdapter.runtime.sendMessage({
-            type: "items-delivered",
-          });
+          useStore.getState().addPendingItems(items);
+          if (useStore.getState().config.hasOnboarded) {
+            await confirmDelivery();
+            return;
+          }
+          for (const item of items) {
+            heldForSetup.current.add(heldKey(item));
+          }
         } catch (error) {
           captureError(
             error,
@@ -148,6 +161,10 @@ export const useDownloadMessageListener = ({ queue }: DownloadContext) => {
       (hasOnboarded) => {
         if (hasOnboarded) {
           queuePendingItems(queue, pendingItemsSelector(useStore.getState()));
+          heldForSetup.current.clear();
+          confirmDelivery().catch((error) => {
+            captureError(error, {}, { operation: "confirm_delivery" });
+          });
         }
       },
     );
