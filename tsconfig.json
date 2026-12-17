@@ -32,9 +32,17 @@
       {
         "name": "@effect/language-service",
         "ignoreEffectSuggestionsInTscExitCode": true,
-        "ignoreEffectWarningsInTscExitCode": true,
+        "ignoreEffectWarningsInTscExitCode": false,
         "diagnosticSeverity": {
-          "effectSucceedWithVoid": "off"
+          "abortControllerInEffect": "error",
+          "effectSucceedWithVoid": "off",
+          "effectTryWithoutCatch": "error",
+          "floatingEffect": "error",
+          "missingStarInYieldEffectGen": "error",
+          "returnEffectInGen": "error",
+          "runEffectInsideEffect": "error",
+          "tryCatchInEffectGen": "error",
+          "unsafeEffectTypeAssertion": "error"
         }
       }
     ]
