@@ -70,9 +70,12 @@ export const orderPage = (
   return respond(200, page.outerHTML);
 };
 
-const namedFile = respond(206, "", {
+export const namedFile = respond(206, "", {
   "content-disposition": 'attachment; filename="Release.zip"',
 });
+
+export const serialOf = (url: string) =>
+  Number(new URL(url).searchParams.get("serial"));
 
 let pageRequests: string[] = [];
 let answerPage: PageAnswer;
@@ -181,3 +184,8 @@ export const rowStatuses = () =>
   tab()
     .queryAllByLabelText(/^Status: /)
     .map((row) => row.getAttribute("aria-label")?.replace("Status: ", ""));
+
+export const pressInTab = async (name: string) => {
+  fireEvent.click(tab().getByRole("button", { name }));
+  await run(0);
+};

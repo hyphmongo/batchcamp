@@ -360,7 +360,7 @@ describe("retryDownload", () => {
     expect(useStore.getState().items.get(k("1"))?.status).toBe("completed");
   });
 
-  it("re-queues a failed flattened release to resolved (no re-parse)", () => {
+  it("re-queues a failed release of a split order to read its page again", () => {
     useStore.getState().addPendingItems([makePending("album")]);
     useStore
       .getState()
@@ -375,7 +375,8 @@ describe("retryDownload", () => {
     useStore.getState().retryDownload(childId);
 
     const child = useStore.getState().items.get(childId) as ResolvedItem;
-    expect(child.status).toBe("resolved");
+    expect(child.status).toBe("pending");
+    expect(child.itemId).toBe("c1");
     expect(child.download.progress).toBe(0);
     expect(child.download.browserId).toBeUndefined();
     expect(useStore.getState().browserIdToItemId[99]).toBeUndefined();
@@ -546,6 +547,28 @@ describe("download history flow", () => {
         makeDownload("f2"),
       ]);
 
+    useStore.getState().updateItemStatus(`${k(id)}:0`, "completed");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(useStore.getState().downloadHistoryCount).toBe(0);
+
+    useStore.getState().updateItemStatus(`${k(id)}:1`, "completed");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(useStore.getState().downloadHistoryCount).toBe(1);
+  });
+
+  it("waits for every file when one of them got a fresh link", async () => {
+    const id = "bundle-relinked";
+    useStore.getState().addPendingItems([makePending(id)]);
+    useStore
+      .getState()
+      .updateItemWithMultipleDownloads(k(id), [
+        makeDownload("r1"),
+        makeDownload("r2"),
+      ]);
+
+    useStore
+      .getState()
+      .updateItemWithSingleDownload(`${k(id)}:0`, makeDownload("r1"));
     useStore.getState().updateItemStatus(`${k(id)}:0`, "completed");
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(useStore.getState().downloadHistoryCount).toBe(0);

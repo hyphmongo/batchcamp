@@ -4,16 +4,19 @@ import {
   bandcamp,
   downloadOrders,
   MINUTE,
+  namedFile,
   openPurchases,
   orderPage,
+  pressInTab,
   respond,
   rowStatuses,
   run,
   SECOND,
+  serialOf,
   startDownloadFlow,
   stopDownloadFlow,
 } from "./download-flow";
-import { browserControl } from "./fake-browser";
+import { browserControl, completeFile } from "./fake-browser";
 
 vi.mock("@/shared/analytics", () => ({
   initAnalytics: vi.fn(),
@@ -106,5 +109,54 @@ describe("clicking download again for the same order", () => {
 
     expect(rowStatuses()).toEqual(["done"]);
     expect(browserControl.startedUrls()).toHaveLength(1);
+  });
+});
+
+describe("an order with several releases whose links have expired", () => {
+  const firstLinksAreExpired = () =>
+    browserControl.savesFiles((url) =>
+      serialOf(url) === 1
+        ? { state: "interrupted", error: "SERVER_FORBIDDEN" }
+        : completeFile,
+    );
+
+  it("gets a fresh link for each release", async () => {
+    bandcamp.answersPages(async (_url, serial) => orderPage([11, 12], serial));
+    firstLinksAreExpired();
+    await openPurchases(["1"]);
+
+    await downloadOrders("1");
+    await run(5 * MINUTE);
+
+    expect(rowStatuses()).toEqual(["done", "done"]);
+  });
+
+  it("gets fresh links when the file names come from a template", async () => {
+    bandcamp.answersPages(async (_url, serial) => orderPage([11, 12], serial));
+    bandcamp.answersFiles(async (url) =>
+      serialOf(url) === 1 ? respond(403) : namedFile,
+    );
+    await openPurchases(["1"], { filenameTemplateEnabled: true });
+
+    await downloadOrders("1");
+    await run(5 * MINUTE);
+
+    expect(rowStatuses()).toEqual(["done", "done"]);
+  });
+
+  it("gets fresh links from the retry button without splitting the order again", async () => {
+    bandcamp.answersPages(async (_url, serial) =>
+      serial > 1 && serial < 4 ? respond(404) : orderPage([11, 12], serial),
+    );
+    firstLinksAreExpired();
+    await openPurchases(["1"]);
+    await downloadOrders("1");
+    await run(5 * MINUTE);
+    expect(rowStatuses()).toEqual(["failed", "failed"]);
+
+    await pressInTab("Retry failed");
+    await run(5 * MINUTE);
+
+    expect(rowStatuses()).toEqual(["done", "done"]);
   });
 });

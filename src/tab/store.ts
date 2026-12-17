@@ -92,6 +92,10 @@ const reportRetryOutcome = (
   });
 };
 
+const orderIdOf = (id: string): string => id.split(":").slice(0, 2).join(":");
+
+const isSplitFromOrder = (id: string): boolean => orderIdOf(id) !== id;
+
 const recordDownloadHistory = (id: string) => {
   void addToDownloadHistory(id).then((count) => {
     if (count != null) {
@@ -366,7 +370,9 @@ export const useStore = create<State>()(
           draft.items.set(id, updated);
           draft.downloadToItemId[download.id] = item.id;
           draft.rateLimitRetries.delete(id);
-          delete draft.releaseCompletion[releaseIdOf(id)];
+          if (!isSplitFromOrder(id)) {
+            delete draft.releaseCompletion[releaseIdOf(id)];
+          }
         }),
       ),
     updateItemWithMultipleDownloads: (id, downloads) =>
@@ -397,6 +403,8 @@ export const useStore = create<State>()(
               title: download.title,
               status: "resolved",
               format: download.format,
+              url: item.url,
+              itemId: releaseIdOf(download.id),
               download,
             });
             draft.downloadToItemId[download.id] = splitId;
