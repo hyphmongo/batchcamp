@@ -13,6 +13,7 @@ import {
 import {
   browserDownloadClient,
   type DownloadClient,
+  DownloadError,
   FilenameRateLimitError,
 } from "@/tab/services/download-client";
 
@@ -47,13 +48,12 @@ type Call = { url: string; filename?: string };
 const makeRecordingClient = (overrides: Partial<DownloadClient> = {}) => {
   const calls: Call[] = [];
   const client: DownloadClient = {
-    async startDownload({ url, filename }) {
-      calls.push({ url, filename });
-      return 1;
-    },
-    async inferFilenameExtension() {
-      return ".zip";
-    },
+    startDownload: ({ url, filename }) =>
+      Effect.sync(() => {
+        calls.push({ url, filename });
+        return 1;
+      }),
+    inferFilenameExtension: () => Effect.succeed(".zip"),
     ...overrides,
   };
   return { client, calls };
@@ -107,9 +107,7 @@ describe("download() — sustained rate limiting", () => {
     vi.mocked(captureError).mockClear();
     setConfig({ downloadArtwork: false });
     const { client } = makeRecordingClient({
-      startDownload: async () => {
-        throw new FilenameRateLimitError();
-      },
+      startDownload: () => Effect.fail(new FilenameRateLimitError()),
     });
     const download = createDownloader(client, immediateCompletion);
 
@@ -123,9 +121,7 @@ describe("download() — sustained rate limiting", () => {
     vi.mocked(captureError).mockClear();
     setConfig({ filenameTemplateEnabled: true, downloadArtwork: false });
     const { client, calls } = makeRecordingClient({
-      inferFilenameExtension: async () => {
-        throw new FilenameRateLimitError();
-      },
+      inferFilenameExtension: () => Effect.fail(new FilenameRateLimitError()),
     });
     const download = createDownloader(client, immediateCompletion);
 
@@ -180,13 +176,12 @@ describe("download() — zip filename per template", () => {
     setConfig({ filenameTemplateEnabled: true });
     const calls: Call[] = [];
     const flacClient: DownloadClient = {
-      async startDownload({ url, filename }) {
-        calls.push({ url, filename });
-        return 1;
-      },
-      async inferFilenameExtension() {
-        return ".flac";
-      },
+      startDownload: ({ url, filename }) =>
+        Effect.sync(() => {
+          calls.push({ url, filename });
+          return 1;
+        }),
+      inferFilenameExtension: () => Effect.succeed(".flac"),
     };
     const download = createDownloader(flacClient, immediateCompletion);
 
@@ -245,12 +240,9 @@ describe("download() — client errors surface as failed status", () => {
   it("client error on zip surfaces as a failed status, not a thrown promise", async () => {
     setConfig({ filenameTemplateEnabled: false });
     const client: DownloadClient = {
-      async startDownload() {
-        throw new Error("network error");
-      },
-      async inferFilenameExtension() {
-        return ".zip";
-      },
+      startDownload: () =>
+        Effect.fail(new DownloadError({ cause: new Error("network error") })),
+      inferFilenameExtension: () => Effect.succeed(".zip"),
     };
     const download = createDownloader(client, immediateCompletion);
 
@@ -524,15 +516,14 @@ describe("download() — interrupted retry state machine", () => {
 
     let usedFreshUrl = false;
     const client: DownloadClient = {
-      async startDownload({ url }) {
-        if (url === "https://fresh") {
-          usedFreshUrl = true;
-        }
-        return 1;
-      },
-      async inferFilenameExtension() {
-        return ".zip";
-      },
+      startDownload: ({ url }) =>
+        Effect.sync(() => {
+          if (url === "https://fresh") {
+            usedFreshUrl = true;
+          }
+          return 1;
+        }),
+      inferFilenameExtension: () => Effect.succeed(".zip"),
     };
     const completion: AwaitCompletion = () =>
       Effect.succeed({
@@ -820,14 +811,13 @@ describe("download() — interrupted retry state machine", () => {
     let nextId = 0;
     const calls: Call[] = [];
     const client: DownloadClient = {
-      async startDownload({ url, filename }) {
-        calls.push({ url, filename });
-        nextId += 1;
-        return nextId;
-      },
-      async inferFilenameExtension() {
-        return ".zip";
-      },
+      startDownload: ({ url, filename }) =>
+        Effect.sync(() => {
+          calls.push({ url, filename });
+          nextId += 1;
+          return nextId;
+        }),
+      inferFilenameExtension: () => Effect.succeed(".zip"),
     };
     const download = createDownloader(client, alwaysInterrupted);
 
@@ -923,17 +913,17 @@ describe("download() — interrupted retry state machine", () => {
     let attempt = 0;
     const calls: Call[] = [];
     const client: DownloadClient = {
-      async startDownload({ url, filename }) {
+      startDownload: Effect.fnUntraced(function* ({ url, filename }) {
         attempt += 1;
         calls.push({ url, filename });
         if (attempt === 2) {
-          throw new Error("transient network error");
+          return yield* new DownloadError({
+            cause: new Error("transient network error"),
+          });
         }
         return attempt;
-      },
-      async inferFilenameExtension() {
-        return ".zip";
-      },
+      }),
+      inferFilenameExtension: () => Effect.succeed(".zip"),
     };
     const download = createDownloader(client, alwaysInterrupted);
 

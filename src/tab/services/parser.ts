@@ -28,17 +28,14 @@ export class ParseError extends Data.TaggedError("ParseError")<{
 
 class FetchError extends Data.TaggedError("FetchError")<{
   readonly cause: Error;
-  readonly status?: number;
 }> {}
 
-class HttpError extends Error {
+class HttpError extends Data.TaggedError("HttpError")<{
+  readonly cause: Error;
   readonly status: number;
+}> {}
 
-  constructor(status: number) {
-    super(`bandcamp responded ${status}`);
-    this.status = status;
-  }
-}
+type ParseFailure = ParseError | FetchError | HttpError;
 
 const UNIT_TO_MB = {
   kb: 1 / 1024,
@@ -60,22 +57,21 @@ export const parseSizeMb = (sizeStr?: string | null): number | undefined => {
   return value * UNIT_TO_MB[unit];
 };
 
-const extractDataBlob = (html: string) =>
-  Effect.sync(() => {
-    const parsed = new DOMParser().parseFromString(html, "text/html");
-    return parsed.getElementById("pagedata")?.getAttribute("data-blob") ?? null;
-  });
+const extractDataBlob = (html: string): string | null =>
+  new DOMParser()
+    .parseFromString(html, "text/html")
+    .getElementById("pagedata")
+    ?.getAttribute("data-blob") ?? null;
 
-const parseBlob = (input: string | null) =>
-  Effect.try({
-    try: () => {
-      if (input === null) {
-        throw new Error("could not find pagedata blob");
-      }
-      return JSON.parse(input) as unknown;
-    },
-    catch: (cause) => new ParseError({ cause: toError(cause) }),
-  });
+const parseBlob = (input: string | null): Effect.Effect<unknown, ParseError> =>
+  input === null
+    ? Effect.fail(
+        new ParseError({ cause: new Error("could not find pagedata blob") }),
+      )
+    : Effect.try({
+        try: (): unknown => JSON.parse(input),
+        catch: (cause) => new ParseError({ cause: toError(cause) }),
+      });
 
 const issueStrings = (error: ZodError): string[] =>
   error.issues.map((issue) =>
@@ -144,93 +140,94 @@ const driftError = (issues: string[]): ParseError =>
     issues,
   });
 
-export const parsePage =
-  (format: Format, itemId?: string) =>
-  (data: unknown): Effect.Effect<PageOutcome, ParseError> =>
-    Effect.gen(function* () {
-      const page = bandcampPageSchema.safeParse(data);
-      if (!page.success) {
-        return yield* new ParseError({
-          cause: new Error(formatZodIssues(page.error)),
-          issues: issueStrings(page.error),
-        });
-      }
-
-      const { parsed: allParsed, invalidIssues } = parseItems(
-        page.data.digital_items,
-      );
-      const parsed =
-        itemId === undefined
-          ? allParsed
-          : allParsed.filter((item) => item.bandcampId === itemId);
-      const downloads = parsed.flatMap((item) => {
-        const download = buildDownload(item, format);
-        return download ? [download] : [];
-      });
-      if (invalidIssues.length > 0) {
-        track("parse_drift", {
-          skipped: invalidIssues.length,
-          recovered: downloads.length,
-        });
-      }
-      if (downloads.length > 0) {
-        return { _tag: "Downloads", downloads };
-      }
-
-      const unverified =
-        page.data.identities?.fan?.verified === false &&
-        allParsed.every((item) => !item.downloads);
-      if (unverified) {
-        return { _tag: "Unverified" };
-      }
-
-      if (invalidIssues.length > 0) {
-        return yield* driftError(invalidIssues);
-      }
-
-      return { _tag: "Downloads", downloads: [] };
+export const parsePage = Effect.fnUntraced(function* (
+  data: unknown,
+  format: Format,
+  itemId?: string,
+): Effect.fn.Return<PageOutcome, ParseError> {
+  const page = bandcampPageSchema.safeParse(data);
+  if (!page.success) {
+    return yield* new ParseError({
+      cause: new Error(formatZodIssues(page.error)),
+      issues: issueStrings(page.error),
     });
+  }
+
+  const { parsed: allParsed, invalidIssues } = parseItems(
+    page.data.digital_items,
+  );
+  const parsed =
+    itemId === undefined
+      ? allParsed
+      : allParsed.filter((item) => item.bandcampId === itemId);
+  const downloads = parsed.flatMap((item) => {
+    const download = buildDownload(item, format);
+    return download ? [download] : [];
+  });
+  if (invalidIssues.length > 0) {
+    track("parse_drift", {
+      skipped: invalidIssues.length,
+      recovered: downloads.length,
+    });
+  }
+  if (downloads.length > 0) {
+    return { _tag: "Downloads", downloads };
+  }
+
+  const unverified =
+    page.data.identities?.fan?.verified === false &&
+    allParsed.every((item) => !item.downloads);
+  if (unverified) {
+    return { _tag: "Unverified" };
+  }
+
+  if (invalidIssues.length > 0) {
+    return yield* driftError(invalidIssues);
+  }
+
+  return { _tag: "Downloads", downloads: [] };
+});
 
 const FETCH_TIMEOUT = "45 seconds";
 
-const fetchItemHtml = (url: string) =>
+const tryFetch = <T>(attempt: () => Promise<T>) =>
   Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch(url, { signal });
-      if (!response.ok) {
-        throw new HttpError(response.status);
-      }
-      return response.text();
-    },
-    catch: (cause) =>
-      new FetchError({
-        cause: toError(cause),
-        status: cause instanceof HttpError ? cause.status : undefined,
-      }),
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: FETCH_TIMEOUT,
-      orElse: () =>
-        Effect.fail(
-          new FetchError({
-            cause: new Error(
-              `bandcamp did not respond within ${FETCH_TIMEOUT}`,
-            ),
-          }),
-        ),
-    }),
-  );
+    try: attempt,
+    catch: (cause) => new FetchError({ cause: toError(cause) }),
+  });
 
-const parseProgram = (
+const fetchItemHtml = Effect.fnUntraced(
+  function* (url: string) {
+    const signal = yield* Effect.abortSignal;
+    const response = yield* tryFetch(() => fetch(url, { signal }));
+    if (!response.ok) {
+      return yield* new HttpError({
+        cause: new Error(`bandcamp responded ${response.status}`),
+        status: response.status,
+      });
+    }
+    return yield* tryFetch(() => response.text());
+  },
+  Effect.scoped,
+  Effect.timeoutOrElse({
+    duration: FETCH_TIMEOUT,
+    orElse: () =>
+      Effect.fail(
+        new FetchError({
+          cause: new Error(`bandcamp did not respond within ${FETCH_TIMEOUT}`),
+        }),
+      ),
+  }),
+);
+
+const parseItemPage = Effect.fnUntraced(function* (
   item: ParseInput,
   format: Format,
-): Effect.Effect<PageOutcome, ParseError | FetchError> =>
-  Effect.gen(function* () {
-    const html = yield* fetchItemHtml(item.url);
-    const blob = yield* extractDataBlob(html);
-    const data = yield* parseBlob(blob);
-    return yield* parsePage(format, item.itemId)(data);
-  });
+): Effect.fn.Return<PageOutcome, ParseFailure> {
+  const html = yield* fetchItemHtml(item.url);
+  const data = yield* parseBlob(extractDataBlob(html));
+  return yield* parsePage(data, format, item.itemId);
+});
 
 export type ParseResult =
   | { kind: "downloads"; downloads: Download[] }
@@ -244,13 +241,13 @@ export const __forceRateLimit = (count: number): void => {
   forcedRateLimits = count;
 };
 
-const isRateLimited = (error: ParseError | FetchError): boolean =>
-  error._tag === "FetchError" && error.status === 429;
+const isRateLimited = (error: ParseFailure): boolean =>
+  error._tag === "HttpError" && error.status === 429;
 
 const reportParseFailure = (
   item: ParseInput,
   format: Format,
-  error: ParseError | FetchError,
+  error: ParseFailure,
 ): void => {
   if (isRateLimited(error)) {
     track("rate_limited", { format });
@@ -261,7 +258,7 @@ const reportParseFailure = (
     });
     return;
   }
-  if (error._tag === "FetchError" && error.status === 404) {
+  if (error._tag === "HttpError" && error.status === 404) {
     addBreadcrumb({
       message: "Bandcamp item page returned 404 (expired or removed)",
       data: { url: item.url, format },
@@ -297,7 +294,7 @@ export const parse = async (item: ParseInput): Promise<ParseResult> => {
 
   try {
     return await Effect.runPromise(
-      parseProgram(item, format).pipe(
+      parseItemPage(item, format).pipe(
         Effect.map((outcome): ParseResult => {
           succeeded();
 

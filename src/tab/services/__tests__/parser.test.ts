@@ -93,7 +93,7 @@ const makeData = (items: Record<string, unknown>[] = [makeItem()]) => ({
 
 const parseWith = (format: Format, data: unknown) =>
   Effect.runSyncExit(
-    parsePage(format)(data).pipe(
+    parsePage(data, format).pipe(
       Effect.map((outcome) =>
         outcome._tag === "Downloads" ? outcome.downloads : [],
       ),
@@ -119,7 +119,7 @@ const expectErr = <A, E>(exit: Exit.Exit<A, E>): E => {
 };
 
 const outcomeOf = (format: Format, data: unknown): PageOutcome =>
-  expectOk(Effect.runSyncExit(parsePage(format)(data)));
+  expectOk(Effect.runSyncExit(parsePage(data, format)));
 
 describe("parsePage download extraction", () => {
   it("extracts download from a valid item using the specified format", () => {
@@ -642,7 +642,7 @@ describe("parsePage unverified gate (account email not confirmed)", () => {
   });
 
   it("fails with a ParseError for unparseable page data", () => {
-    expect(Exit.isFailure(Effect.runSyncExit(parsePage("flac")(null)))).toBe(
+    expect(Exit.isFailure(Effect.runSyncExit(parsePage(null, "flac")))).toBe(
       true,
     );
   });

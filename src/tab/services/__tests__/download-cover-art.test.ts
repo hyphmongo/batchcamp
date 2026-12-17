@@ -1,6 +1,9 @@
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DownloadClient } from "@/tab/services/download-client";
+import {
+  type DownloadClient,
+  DownloadError,
+} from "@/tab/services/download-client";
 import type { Download } from "@/types";
 
 const browserInfo = vi.hoisted(() => ({ isFirefox: false }));
@@ -16,13 +19,12 @@ const makeClient = (): {
 } => {
   const calls: Call[] = [];
   const client: DownloadClient = {
-    async startDownload({ url, filename }) {
-      calls.push({ url, filename });
-      return 1;
-    },
-    async inferFilenameExtension() {
-      return ".zip";
-    },
+    startDownload: ({ url, filename }) =>
+      Effect.sync(() => {
+        calls.push({ url, filename });
+        return 1;
+      }),
+    inferFilenameExtension: () => Effect.succeed(".zip"),
   };
   return { client, calls };
 };
@@ -95,12 +97,9 @@ describe("downloadCoverArt", () => {
 
   it("swallows client errors so a failing art download doesn't break the flow", async () => {
     const failingClient: DownloadClient = {
-      async startDownload() {
-        throw new Error("boom");
-      },
-      async inferFilenameExtension() {
-        return ".zip";
-      },
+      startDownload: () =>
+        Effect.fail(new DownloadError({ cause: new Error("boom") })),
+      inferFilenameExtension: () => Effect.succeed(".zip"),
     };
     const dl = makeDownload();
 

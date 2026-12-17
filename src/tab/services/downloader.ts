@@ -1,4 +1,4 @@
-import { Data, Effect, Option } from "effect";
+import { Effect } from "effect";
 import type browser from "webextension-polyfill";
 
 import { track } from "@/shared/analytics";
@@ -17,24 +17,30 @@ import { browserAdapter } from "./browser-adapter";
 import {
   browserDownloadClient,
   type DownloadClient,
-  EncodingIncompleteError,
-  FilenameRateLimitError,
+  type DownloadError,
+  type DownloadFailure,
   isEncodingPending,
+  tryDownload,
 } from "./download-client";
 import { finalizeBytes } from "./download-progress";
 import { sanitizePath } from "./downloader-utils";
 import { parse } from "./parser";
 import { queryStatDownload, type StatOutcome } from "./statdownload";
 
-class DownloadError extends Data.TaggedError("DownloadError")<{
-  readonly cause: Error;
-}> {}
+const reportableError = (failure: DownloadFailure): Error =>
+  failure._tag === "DownloadError" ? failure.cause : failure;
 
-const tryDownload = <T>(thunk: () => Promise<T>) =>
-  Effect.tryPromise({
-    try: thunk,
-    catch: (cause) => new DownloadError({ cause: toError(cause) }),
-  });
+const carryOnWith =
+  <A>(fallback: A, failedStep: string) =>
+  (failure: DownloadFailure): Effect.Effect<A> =>
+    Effect.sync(() => {
+      addBreadcrumb({
+        message: `Carried on after ${failedStep} failed`,
+        data: { reason: reportableError(failure).message },
+        level: "warning",
+      });
+      return fallback;
+    });
 
 const POLL_INTERVAL_MS = 30_000;
 const STALL_TIMEOUT_MS = 10 * 60_000;
@@ -156,14 +162,12 @@ export const downloadCoverArt = (
   const artUrl = dl.artUrl;
   const artFilename = sanitizePath(`${filenameBase}.jpg`);
 
-  return tryDownload(() =>
-    client.startDownload({ url: artUrl, filename: artFilename }),
-  ).pipe(
+  return client.startDownload({ url: artUrl, filename: artFilename }).pipe(
     Effect.asVoid,
-    Effect.catch((error) =>
+    Effect.catch((failure) =>
       Effect.sync(() => {
         captureError(
-          error.cause,
+          reportableError(failure),
           { art: { url: artUrl, filename: artFilename } },
           { operation: "download_cover_art" },
         );
@@ -187,9 +191,9 @@ const buildCustomFilename = (
   format: string,
 ) => {
   const base = applyTemplate(template, buildTemplateData(dl, format));
-  return tryDownload(() => client.inferFilenameExtension(dl.url)).pipe(
-    Effect.map((ext) => sanitizePath(`${base}${ext}`)),
-  );
+  return client
+    .inferFilenameExtension(dl.url)
+    .pipe(Effect.map((ext) => sanitizePath(`${base}${ext}`)));
 };
 
 const MAX_AUTO_RETRIES = 3;
@@ -211,8 +215,8 @@ const isBrowserIdPausedByUser = (browserId: number): boolean => {
   return useStore.getState().pausedItemIds.has(itemId);
 };
 
-const attemptResume = (browserId: number) =>
-  Effect.gen(function* () {
+const attemptResume = Effect.fnUntraced(
+  function* (browserId: number) {
     const results = yield* tryDownload(() =>
       browserAdapter.downloads.search({ id: browserId }),
     );
@@ -225,7 +229,9 @@ const attemptResume = (browserId: number) =>
     }
     yield* tryDownload(() => browserAdapter.downloads.resume(browserId));
     return true;
-  }).pipe(Effect.orElseSucceed(() => false));
+  },
+  Effect.catchTag("DownloadError", carryOnWith(false, "resuming the download")),
+);
 
 const MIN_PLAUSIBLE_BYTES = 64 * 1024;
 
@@ -274,28 +280,27 @@ const verifySavedFile = (
       }
       return plausible;
     }),
-    Effect.orElseSucceed(() => {
-      track("download_completion_unverified", { reason: "search_failed" });
-      return true;
-    }),
+    Effect.tapError(() =>
+      Effect.sync(() => {
+        track("download_completion_unverified", { reason: "search_failed" });
+      }),
+    ),
+    Effect.catchTag(
+      "DownloadError",
+      carryOnWith(true, "checking the saved file"),
+    ),
   );
 
-const verifiedCompletion = (
+const verifiedCompletion = Effect.fnUntraced(function* (
   downloadId: number,
   dl: Download,
   state: browser.Downloads.StringDelta,
-): Effect.Effect<ItemStatus | null> =>
-  Effect.gen(function* () {
-    if (state.current === "interrupted") {
-      return null;
-    }
-    return (yield* verifySavedFile(downloadId, dl)) ? "completed" : null;
-  });
-
-const stillEncoding = (url: string): Effect.Effect<boolean> =>
-  tryDownload(() => isEncodingPending(url)).pipe(
-    Effect.orElseSucceed(() => false),
-  );
+): Effect.fn.Return<ItemStatus | null> {
+  if (state.current === "interrupted") {
+    return null;
+  }
+  return (yield* verifySavedFile(downloadId, dl)) ? "completed" : null;
+});
 
 const diagnoseInterrupt = (
   dl: Download,
@@ -303,7 +308,9 @@ const diagnoseInterrupt = (
   interruptReason: string | undefined,
 ): Effect.Effect<void> =>
   tryDownload(() => queryStatDownload(dl.url)).pipe(
-    Effect.orElseSucceed((): StatOutcome => ({ _tag: "Unreadable" })),
+    Effect.catchTag("DownloadError", () =>
+      Effect.succeed<StatOutcome>({ _tag: "Unreadable" }),
+    ),
     Effect.flatMap((outcome) =>
       Effect.sync(() => {
         const detail = {
@@ -329,75 +336,87 @@ const readInterruptReason = (
 ): Effect.Effect<string | undefined> =>
   tryDownload(() => browserAdapter.downloads.search({ id: downloadId })).pipe(
     Effect.map((results) => results[0]?.error ?? undefined),
-    Effect.orElseSucceed(() => undefined),
+    Effect.catchTag(
+      "DownloadError",
+      carryOnWith(undefined, "reading the interrupt reason"),
+    ),
   );
 
-const retryInterruptedDownload = (
+const startAndAwait = Effect.fnUntraced(function* (
+  client: DownloadClient,
+  awaitCompletion: AwaitCompletion,
+  dl: Download,
+  filename?: string,
+) {
+  const browserId = yield* client.startDownload({ url: dl.url, filename });
+  useStore.getState().updateDownloadBrowserId(dl.id, browserId);
+  const state = yield* awaitCompletion(Promise.resolve(browserId));
+  return { browserId, state };
+});
+
+const retryInterruptedDownload = Effect.fnUntraced(function* (
   client: DownloadClient,
   awaitCompletion: AwaitCompletion,
   originalBrowserId: number,
   dl: Download,
   customFilename?: string,
-): Effect.Effect<ItemStatus> =>
-  Effect.gen(function* () {
-    for (let attempt = 0; attempt < MAX_AUTO_RETRIES; attempt++) {
-      const backoff = BACKOFF_BASE_MS * 2 ** attempt;
+): Effect.fn.Return<ItemStatus> {
+  for (let attempt = 0; attempt < MAX_AUTO_RETRIES; attempt++) {
+    const backoff = BACKOFF_BASE_MS * 2 ** attempt;
 
-      addBreadcrumb({
-        message: `Auto-retrying download (attempt ${attempt + 1}/${MAX_AUTO_RETRIES}, backoff ${backoff}ms)`,
-        data: { originalBrowserId, url: dl.url },
-        level: "info",
-      });
+    addBreadcrumb({
+      message: `Auto-retrying download (attempt ${attempt + 1}/${MAX_AUTO_RETRIES}, backoff ${backoff}ms)`,
+      data: { originalBrowserId, url: dl.url },
+      level: "info",
+    });
 
-      yield* Effect.sleep(`${backoff} millis`);
+    yield* Effect.sleep(`${backoff} millis`);
 
-      if (useStore.getState().downloadToItemId[dl.id] == null) {
-        return "failed";
-      }
+    if (useStore.getState().downloadToItemId[dl.id] == null) {
+      return "failed";
+    }
 
-      if (attempt === 0) {
-        const resumed = yield* attemptResume(originalBrowserId);
-        if (resumed) {
-          const state = yield* awaitCompletion(
-            Promise.resolve(originalBrowserId),
-          ).pipe(Effect.option);
-          if (Option.isSome(state)) {
-            const status = yield* verifiedCompletion(
-              originalBrowserId,
-              dl,
-              state.value,
-            );
-            if (status) {
-              return status;
-            }
+    if (attempt === 0) {
+      const resumed = yield* attemptResume(originalBrowserId);
+      if (resumed) {
+        const state = yield* awaitCompletion(
+          Promise.resolve(originalBrowserId),
+        ).pipe(Effect.catch(carryOnWith(null, "the resumed download")));
+        if (state) {
+          const status = yield* verifiedCompletion(
+            originalBrowserId,
+            dl,
+            state,
+          );
+          if (status) {
+            return status;
           }
-          continue;
         }
-      }
-
-      const outcome = yield* Effect.gen(function* () {
-        const newId = yield* tryDownload(() =>
-          client.startDownload({ url: dl.url, filename: customFilename }),
-        );
-        useStore.getState().updateDownloadBrowserId(dl.id, newId);
-        const state = yield* awaitCompletion(Promise.resolve(newId));
-        return { newId, state };
-      }).pipe(Effect.option);
-
-      if (Option.isSome(outcome)) {
-        const status = yield* verifiedCompletion(
-          outcome.value.newId,
-          dl,
-          outcome.value.state,
-        );
-        if (status) {
-          return status;
-        }
+        continue;
       }
     }
 
-    return "failed";
-  });
+    const outcome = yield* startAndAwait(
+      client,
+      awaitCompletion,
+      dl,
+      customFilename,
+    ).pipe(Effect.catch(carryOnWith(null, "a download retry")));
+
+    if (outcome) {
+      const status = yield* verifiedCompletion(
+        outcome.browserId,
+        dl,
+        outcome.state,
+      );
+      if (status) {
+        return status;
+      }
+    }
+  }
+
+  return "failed";
+});
 
 export type AwaitCompletion = (
   idPromise: Promise<number>,
@@ -408,17 +427,15 @@ const defaultAwaitCompletion: AwaitCompletion = (idPromise) =>
 
 export type RegenerateUrl = (dl: Download) => Promise<string | null>;
 
-const regenerateAndDownload = (
-  client: DownloadClient,
-  awaitCompletion: AwaitCompletion,
-  regenerate: RegenerateUrl,
-  dl: Download,
-  customFilename?: string,
-): Effect.Effect<ItemStatus> =>
-  Effect.gen(function* () {
-    const freshUrl = yield* tryDownload(() => regenerate(dl)).pipe(
-      Effect.orElseSucceed(() => null),
-    );
+const regenerateAndDownload = Effect.fnUntraced(
+  function* (
+    client: DownloadClient,
+    awaitCompletion: AwaitCompletion,
+    regenerate: RegenerateUrl,
+    dl: Download,
+    customFilename?: string,
+  ): Effect.fn.Return<ItemStatus, DownloadFailure> {
+    const freshUrl = yield* tryDownload(() => regenerate(dl));
     if (!freshUrl || freshUrl === dl.url) {
       return "failed";
     }
@@ -433,22 +450,142 @@ const regenerateAndDownload = (
     });
 
     const freshDl: Download = { ...dl, url: freshUrl };
-    const newId = yield* tryDownload(() =>
-      client.startDownload({ url: freshUrl, filename: customFilename }),
+    const { browserId, state } = yield* startAndAwait(
+      client,
+      awaitCompletion,
+      freshDl,
+      customFilename,
     );
-    useStore.getState().updateDownloadBrowserId(dl.id, newId);
-    const state = yield* awaitCompletion(Promise.resolve(newId));
-    return (yield* verifiedCompletion(newId, freshDl, state)) ?? "failed";
-  }).pipe(Effect.orElseSucceed(() => "failed" as ItemStatus));
+    return (yield* verifiedCompletion(browserId, freshDl, state)) ?? "failed";
+  },
+  Effect.catch(
+    carryOnWith<ItemStatus>("failed", "downloading from a fresh link"),
+  ),
+);
 
-export const createDownloader =
-  (
-    client: DownloadClient,
-    awaitCompletion: AwaitCompletion = defaultAwaitCompletion,
-    regenerate?: RegenerateUrl,
-  ) =>
-  (dl: Download): Promise<ItemStatus> =>
-    Effect.runPromise(downloadEffect(client, awaitCompletion, dl, regenerate));
+const downloadItem = Effect.fnUntraced(function* (
+  client: DownloadClient,
+  awaitCompletion: AwaitCompletion,
+  dl: Download,
+  regenerate?: RegenerateUrl,
+): Effect.fn.Return<ItemStatus, DownloadFailure> {
+  const config = useStore.getState().config;
+  const templateEnabled = isFilenameTemplateEnabled(config);
+
+  if (config.downloadArtwork) {
+    const artTemplate = templateEnabled
+      ? config.filenameTemplate
+      : DEFAULT_FILENAME_TEMPLATE;
+    const data = buildTemplateData(dl, dl.format);
+    const filenameBase = applyTemplate(artTemplate, data);
+    yield* downloadCoverArt(client, dl, filenameBase);
+  }
+
+  const customFilename = templateEnabled
+    ? yield* buildCustomFilename(
+        client,
+        dl,
+        config.filenameTemplate,
+        dl.format,
+      ).pipe(
+        Effect.catchTag(
+          "DownloadError",
+          carryOnWith(undefined, "building the custom filename"),
+        ),
+      )
+    : undefined;
+
+  const downloadId = yield* client.startDownload({
+    url: dl.url,
+    filename: customFilename,
+  });
+
+  useStore.getState().updateDownloadBrowserId(dl.id, downloadId);
+
+  let state = yield* awaitCompletion(Promise.resolve(downloadId));
+
+  while (state.current === "interrupted" && isItemPausedByUser(dl.id)) {
+    yield* Effect.sleep("1 second");
+    state = yield* awaitCompletion(Promise.resolve(downloadId));
+  }
+
+  let interruptReason: string | undefined;
+
+  if (state.current !== "interrupted") {
+    const status = yield* verifiedCompletion(downloadId, dl, state);
+    if (status === "completed") {
+      if (dl.sizeMb) {
+        const progressKey =
+          useStore.getState().downloadToItemId[dl.id] ?? dl.id;
+        finalizeBytes(progressKey, dl.sizeMb * 1024 * 1024);
+      }
+      return "completed";
+    }
+    addBreadcrumb({
+      message:
+        "Download reported complete but the saved file is implausibly small; retrying",
+      data: { url: dl.url, id: dl.id },
+      level: "warning",
+    });
+  } else {
+    interruptReason = yield* readInterruptReason(downloadId);
+    addBreadcrumb({
+      message: `Download interrupted: ${interruptReason ?? "unknown"}`,
+      data: { url: dl.url, id: dl.id },
+      level: "warning",
+    });
+
+    const encoding = yield* isEncodingPending(dl.url);
+
+    yield* diagnoseInterrupt(dl, encoding, interruptReason);
+
+    if (encoding) {
+      addBreadcrumb({
+        message: "Interrupted because Bandcamp is still encoding; will retry",
+        data: { url: dl.url, id: dl.id },
+        level: "info",
+      });
+      return "preparing";
+    }
+  }
+
+  if (useStore.getState().downloadToItemId[dl.id] == null) {
+    return "failed";
+  }
+
+  const retried = yield* retryInterruptedDownload(
+    client,
+    awaitCompletion,
+    downloadId,
+    dl,
+    customFilename,
+  );
+
+  const finalStatus =
+    retried === "completed" || !regenerate
+      ? retried
+      : yield* regenerateAndDownload(
+          client,
+          awaitCompletion,
+          regenerate,
+          dl,
+          customFilename,
+        );
+
+  if (finalStatus === "failed" && interruptReason) {
+    captureError(
+      new Error(`Download failed: ${interruptReason}`),
+      { download: { id: dl.id, url: dl.url, reason: interruptReason } },
+      {
+        operation: "download_interrupted",
+        interrupt_reason: interruptReason,
+      },
+      ["download-interrupted", interruptReason],
+    );
+  }
+
+  return finalStatus;
+});
 
 const reportDownloadFailure = (dl: Download, cause: Error): ItemStatus => {
   captureError(
@@ -459,147 +596,26 @@ const reportDownloadFailure = (dl: Download, cause: Error): ItemStatus => {
   return "failed";
 };
 
-const downloadEffect = (
-  client: DownloadClient,
-  awaitCompletion: AwaitCompletion,
-  dl: Download,
-  regenerate?: RegenerateUrl,
-): Effect.Effect<ItemStatus> => {
-  const config = useStore.getState().config;
-  const templateEnabled = isFilenameTemplateEnabled(config);
-
-  return Effect.gen(function* () {
-    if (config.downloadArtwork) {
-      const artTemplate = templateEnabled
-        ? config.filenameTemplate
-        : DEFAULT_FILENAME_TEMPLATE;
-      const data = buildTemplateData(dl, dl.format);
-      const filenameBase = applyTemplate(artTemplate, data);
-      yield* downloadCoverArt(client, dl, filenameBase);
-    }
-
-    const customFilename = templateEnabled
-      ? yield* buildCustomFilename(
-          client,
-          dl,
-          config.filenameTemplate,
-          dl.format,
-        ).pipe(
-          Effect.catch((error) =>
-            error.cause instanceof FilenameRateLimitError ||
-            error.cause instanceof EncodingIncompleteError
-              ? Effect.fail(error)
-              : Effect.succeed(undefined),
-          ),
-        )
-      : undefined;
-
-    const downloadId = yield* tryDownload(() =>
-      client.startDownload({ url: dl.url, filename: customFilename }),
-    );
-
-    useStore.getState().updateDownloadBrowserId(dl.id, downloadId);
-
-    let state = yield* awaitCompletion(Promise.resolve(downloadId));
-
-    while (state.current === "interrupted" && isItemPausedByUser(dl.id)) {
-      yield* Effect.sleep("1 second");
-      state = yield* awaitCompletion(Promise.resolve(downloadId));
-    }
-
-    let interruptReason: string | undefined;
-
-    if (state.current !== "interrupted") {
-      const status = yield* verifiedCompletion(downloadId, dl, state);
-      if (status === "completed") {
-        if (dl.sizeMb) {
-          const progressKey =
-            useStore.getState().downloadToItemId[dl.id] ?? dl.id;
-          finalizeBytes(progressKey, dl.sizeMb * 1024 * 1024);
-        }
-        return "completed";
-      }
-      addBreadcrumb({
-        message:
-          "Download reported complete but the saved file is implausibly small; retrying",
-        data: { url: dl.url, id: dl.id },
-        level: "warning",
-      });
-    } else {
-      interruptReason = yield* readInterruptReason(downloadId);
-      addBreadcrumb({
-        message: `Download interrupted: ${interruptReason ?? "unknown"}`,
-        data: { url: dl.url, id: dl.id },
-        level: "warning",
-      });
-
-      const encoding = yield* stillEncoding(dl.url);
-
-      yield* diagnoseInterrupt(dl, encoding, interruptReason);
-
-      if (encoding) {
-        addBreadcrumb({
-          message: "Interrupted because Bandcamp is still encoding; will retry",
-          data: { url: dl.url, id: dl.id },
-          level: "info",
-        });
-        return "preparing";
-      }
-    }
-
-    if (useStore.getState().downloadToItemId[dl.id] == null) {
-      return "failed";
-    }
-
-    const retried = yield* retryInterruptedDownload(
-      client,
-      awaitCompletion,
-      downloadId,
-      dl,
-      customFilename,
-    );
-
-    const finalStatus =
-      retried === "completed" || !regenerate
-        ? retried
-        : yield* regenerateAndDownload(
-            client,
-            awaitCompletion,
-            regenerate,
-            dl,
-            customFilename,
-          );
-
-    if (finalStatus === "failed" && interruptReason) {
-      captureError(
-        new Error(`Download failed: ${interruptReason}`),
-        { download: { id: dl.id, url: dl.url, reason: interruptReason } },
-        {
-          operation: "download_interrupted",
-          interrupt_reason: interruptReason,
-        },
-        ["download-interrupted", interruptReason],
-      );
-    }
-
-    return finalStatus;
-  }).pipe(
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        if (error.cause instanceof EncodingIncompleteError) {
-          return "preparing" as ItemStatus;
-        }
-        if (error.cause instanceof FilenameRateLimitError) {
-          return "rate_limited" as ItemStatus;
-        }
-        return reportDownloadFailure(dl, error.cause);
+export const createDownloader =
+  (
+    client: DownloadClient,
+    awaitCompletion: AwaitCompletion = defaultAwaitCompletion,
+    regenerate?: RegenerateUrl,
+  ) =>
+  (dl: Download): Promise<ItemStatus> =>
+    downloadItem(client, awaitCompletion, dl, regenerate).pipe(
+      Effect.catchTags({
+        EncodingIncompleteError: () => Effect.succeed<ItemStatus>("preparing"),
+        FilenameRateLimitError: () =>
+          Effect.succeed<ItemStatus>("rate_limited"),
+        DownloadError: ({ cause }) =>
+          Effect.sync(() => reportDownloadFailure(dl, cause)),
       }),
-    ),
-    Effect.catchDefect((defect) =>
-      Effect.sync(() => reportDownloadFailure(dl, toError(defect))),
-    ),
-  );
-};
+      Effect.catchDefect((defect) =>
+        Effect.sync(() => reportDownloadFailure(dl, toError(defect))),
+      ),
+      Effect.runPromise,
+    );
 
 const regenerateDownloadUrl: RegenerateUrl = async (dl) => {
   const state = useStore.getState();

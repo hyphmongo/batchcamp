@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import browser from "webextension-polyfill";
 
@@ -38,8 +39,10 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
   it("derives the real extension from the server (a single track is not a .zip)", async () => {
     stubFetch('attachment; filename="Joy Orbison - Hyph Mngo.mp3"');
 
-    const ext = await chromeDownloadClient.inferFilenameExtension(
-      "https://bandcamp.com/download/track?token=abc",
+    const ext = await Effect.runPromise(
+      chromeDownloadClient.inferFilenameExtension(
+        "https://bandcamp.com/download/track?token=abc",
+      ),
     );
 
     expect(ext).toBe(".mp3");
@@ -48,8 +51,10 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
   it("probes only the first byte instead of downloading the file to read headers", async () => {
     stubFetch('attachment; filename="track.mp3"');
 
-    await chromeDownloadClient.inferFilenameExtension(
-      "https://bandcamp.com/download/track?token=abc",
+    await Effect.runPromise(
+      chromeDownloadClient.inferFilenameExtension(
+        "https://bandcamp.com/download/track?token=abc",
+      ),
     );
 
     const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
@@ -69,8 +74,10 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
       });
     vi.stubGlobal("fetch", fetchMock);
 
-    const ext = await chromeDownloadClient.inferFilenameExtension(
-      "https://bandcamp.com/download/track?token=abc",
+    const ext = await Effect.runPromise(
+      chromeDownloadClient.inferFilenameExtension(
+        "https://bandcamp.com/download/track?token=abc",
+      ),
     );
 
     expect(ext).toBe(".flac");
@@ -91,8 +98,10 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
       });
     vi.stubGlobal("fetch", fetchMock);
 
-    const pending = chromeDownloadClient.inferFilenameExtension(
-      "https://popplers5.bandcamp.com/download/track?enc=flac",
+    const pending = Effect.runPromise(
+      chromeDownloadClient.inferFilenameExtension(
+        "https://popplers5.bandcamp.com/download/track?enc=flac",
+      ),
     );
 
     await vi.advanceTimersByTimeAsync(1000);
@@ -110,8 +119,10 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const pending = chromeDownloadClient.inferFilenameExtension(
-      "https://popplers5.bandcamp.com/download/album?enc=flac",
+    const pending = Effect.runPromise(
+      chromeDownloadClient.inferFilenameExtension(
+        "https://popplers5.bandcamp.com/download/album?enc=flac",
+      ),
     );
     const assertion = expect(pending).rejects.toBeInstanceOf(
       EncodingIncompleteError,
@@ -137,7 +148,9 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
       }),
     );
 
-    const pending = chromeDownloadClient.inferFilenameExtension(ALBUM_URL);
+    const pending = Effect.runPromise(
+      chromeDownloadClient.inferFilenameExtension(ALBUM_URL),
+    );
     const assertion = expect(pending).rejects.toMatchObject({
       name: "EncodingIncompleteError",
       message: "bandcamp is still encoding this format",
@@ -154,7 +167,7 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(
-      chromeDownloadClient.inferFilenameExtension(ALBUM_URL),
+      Effect.runPromise(chromeDownloadClient.inferFilenameExtension(ALBUM_URL)),
     ).rejects.toBeInstanceOf(Error);
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -170,7 +183,7 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
     );
 
     await expect(
-      chromeDownloadClient.inferFilenameExtension(ALBUM_URL),
+      Effect.runPromise(chromeDownloadClient.inferFilenameExtension(ALBUM_URL)),
     ).rejects.toBeInstanceOf(Error);
   });
 
@@ -190,7 +203,9 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
       }),
     );
 
-    await chromeDownloadClient.inferFilenameExtension(ALBUM_URL);
+    await Effect.runPromise(
+      chromeDownloadClient.inferFilenameExtension(ALBUM_URL),
+    );
 
     expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
   });
@@ -202,8 +217,10 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
     );
 
     await expect(
-      chromeDownloadClient.inferFilenameExtension(
-        "https://bandcamp.com/download/track?token=abc",
+      Effect.runPromise(
+        chromeDownloadClient.inferFilenameExtension(
+          "https://bandcamp.com/download/track?token=abc",
+        ),
       ),
     ).rejects.toBeInstanceOf(FilenameRateLimitError);
   });
@@ -215,8 +232,10 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
     );
 
     await expect(
-      chromeDownloadClient.inferFilenameExtension(
-        "https://bandcamp.com/download/track?token=abc",
+      Effect.runPromise(
+        chromeDownloadClient.inferFilenameExtension(
+          "https://bandcamp.com/download/track?token=abc",
+        ),
       ),
     ).rejects.toBeInstanceOf(FilenameRateLimitError);
   });
@@ -231,19 +250,33 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
       });
     vi.stubGlobal("fetch", fetchMock);
 
-    const ext = await chromeDownloadClient.inferFilenameExtension(
-      "https://bandcamp.com/download/track?token=abc",
+    const ext = await Effect.runPromise(
+      chromeDownloadClient.inferFilenameExtension(
+        "https://bandcamp.com/download/track?token=abc",
+      ),
     );
 
     expect(ext).toBe(".mp3");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("fails in a way the download can recover from when the filename is badly encoded", async () => {
+    stubFetch("attachment; filename*=UTF-8''100%.zip");
+
+    await expect(
+      Effect.runPromise(
+        Effect.flip(chromeDownloadClient.inferFilenameExtension(ALBUM_URL)),
+      ),
+    ).resolves.toMatchObject({ _tag: "DownloadError" });
+  });
+
   it("derives .zip for an album download", async () => {
     stubFetch('attachment; filename="Album.zip"');
 
-    const ext = await chromeDownloadClient.inferFilenameExtension(
-      "https://bandcamp.com/download/album?token=abc",
+    const ext = await Effect.runPromise(
+      chromeDownloadClient.inferFilenameExtension(
+        "https://bandcamp.com/download/album?token=abc",
+      ),
     );
 
     expect(ext).toBe(".zip");
@@ -257,7 +290,9 @@ describe("isEncodingPending", () => {
       vi.fn().mockResolvedValue({ status: 503, headers: { get: () => null } }),
     );
 
-    await expect(isEncodingPending(ALBUM_URL)).resolves.toBe(true);
+    await expect(Effect.runPromise(isEncodingPending(ALBUM_URL))).resolves.toBe(
+      true,
+    );
   });
 
   it("reports a ready link as not encoding", async () => {
@@ -266,7 +301,9 @@ describe("isEncodingPending", () => {
       vi.fn().mockResolvedValue({ status: 206, headers: { get: () => null } }),
     );
 
-    await expect(isEncodingPending(ALBUM_URL)).resolves.toBe(false);
+    await expect(Effect.runPromise(isEncodingPending(ALBUM_URL))).resolves.toBe(
+      false,
+    );
   });
 
   it("answers without polling, leaving the wait to the retry schedule", async () => {
@@ -275,7 +312,7 @@ describe("isEncodingPending", () => {
       .mockResolvedValue({ status: 503, headers: { get: () => null } });
     vi.stubGlobal("fetch", fetchMock);
 
-    await isEncodingPending(ALBUM_URL);
+    await Effect.runPromise(isEncodingPending(ALBUM_URL));
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -284,7 +321,9 @@ describe("isEncodingPending", () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error("offline"));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(isEncodingPending(ALBUM_URL)).resolves.toBe(false);
+    await expect(Effect.runPromise(isEncodingPending(ALBUM_URL))).resolves.toBe(
+      false,
+    );
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
@@ -295,11 +334,13 @@ describe("chromeDownloadClient filename rollback", () => {
     sendMessageMock.mockResolvedValue(undefined);
 
     await expect(
-      chromeDownloadClient.startDownload({
-        url: "https://bandcamp.com/download/album?token=abc",
-        filename: "Album.zip",
-      }),
-    ).rejects.toThrow("blocked by policy");
+      Effect.runPromise(
+        chromeDownloadClient.startDownload({
+          url: "https://bandcamp.com/download/album?token=abc",
+          filename: "Album.zip",
+        }),
+      ),
+    ).rejects.toHaveProperty("cause.message", "blocked by policy");
 
     expect(sendMessageMock).toHaveBeenNthCalledWith(1, {
       type: "register-filename",
@@ -317,10 +358,12 @@ describe("firefoxDownloadClient save prompt", () => {
   it("saves straight to the downloads folder even when Firefox is set to always ask", async () => {
     downloadMock.mockResolvedValue(1);
 
-    await firefoxDownloadClient.startDownload({
-      url: ALBUM_URL,
-      filename: "Joy Orbison/Hyph Mngo.zip",
-    });
+    await Effect.runPromise(
+      firefoxDownloadClient.startDownload({
+        url: ALBUM_URL,
+        filename: "Joy Orbison/Hyph Mngo.zip",
+      }),
+    );
 
     expect(downloadMock).toHaveBeenCalledWith(
       expect.objectContaining({ saveAs: false }),
@@ -333,10 +376,12 @@ describe("firefoxDownloadClient save prompt", () => {
     );
     downloadMock.mockResolvedValueOnce(2);
 
-    await firefoxDownloadClient.startDownload({
-      url: ALBUM_URL,
-      filename: "Björk/Vespertine.zip",
-    });
+    await Effect.runPromise(
+      firefoxDownloadClient.startDownload({
+        url: ALBUM_URL,
+        filename: "Björk/Vespertine.zip",
+      }),
+    );
 
     expect(downloadMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ saveAs: false }),
@@ -351,10 +396,12 @@ describe("firefoxDownloadClient illegal-character fallback", () => {
     );
     downloadMock.mockResolvedValueOnce(2);
 
-    await firefoxDownloadClient.startDownload({
-      url: "https://bandcamp.com/download/album?token=abc",
-      filename: "Björk/Vespertine.zip",
-    });
+    await Effect.runPromise(
+      firefoxDownloadClient.startDownload({
+        url: "https://bandcamp.com/download/album?token=abc",
+        filename: "Björk/Vespertine.zip",
+      }),
+    );
 
     expect(downloadMock).toHaveBeenCalledTimes(2);
     const fallbackCall = downloadMock.mock.calls[1]?.[0] as {
