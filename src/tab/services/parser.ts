@@ -208,12 +208,16 @@ const fetchItemHtml = (url: string) =>
         status: cause instanceof HttpError ? cause.status : undefined,
       }),
   }).pipe(
-    Effect.timeoutFail({
+    Effect.timeoutOrElse({
       duration: FETCH_TIMEOUT,
-      onTimeout: () =>
-        new FetchError({
-          cause: new Error(`bandcamp did not respond within ${FETCH_TIMEOUT}`),
-        }),
+      orElse: () =>
+        Effect.fail(
+          new FetchError({
+            cause: new Error(
+              `bandcamp did not respond within ${FETCH_TIMEOUT}`,
+            ),
+          }),
+        ),
     }),
   );
 
@@ -304,7 +308,7 @@ export const parse = async (item: ParseInput): Promise<ParseResult> => {
             ? { kind: "downloads", downloads: outcome.downloads }
             : { kind: "failed" };
         }),
-        Effect.catchAll((error) =>
+        Effect.catch((error) =>
           Effect.sync((): ParseResult => {
             reportParseFailure(item, format, error);
 
@@ -317,7 +321,7 @@ export const parse = async (item: ParseInput): Promise<ParseResult> => {
             return { kind: "rateLimited" };
           }),
         ),
-        Effect.catchAllDefect((defect) =>
+        Effect.catchDefect((defect) =>
           Effect.sync((): ParseResult => {
             captureError(
               toError(defect),

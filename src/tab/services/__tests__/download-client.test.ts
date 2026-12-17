@@ -125,6 +125,76 @@ describe("chromeDownloadClient.inferFilenameExtension", () => {
     vi.useRealTimers();
   });
 
+  it("polls an unfinished encode at 1, 2, 4 and then every 8 seconds until a minute has passed", async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const polledAt: number[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        polledAt.push((Date.now() - start) / 1000);
+        return { status: 503, headers: { get: () => null } };
+      }),
+    );
+
+    const pending = chromeDownloadClient.inferFilenameExtension(ALBUM_URL);
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: "EncodingIncompleteError",
+      message: "bandcamp is still encoding this format",
+    });
+    await vi.advanceTimersByTimeAsync(2 * ENCODING_DEADLINE_MS);
+    await assertion;
+
+    expect(polledAt).toEqual([0, 1, 3, 7, 15, 23, 31, 39, 47, 55, 63]);
+    vi.useRealTimers();
+  });
+
+  it("gives up on an unreachable server after one retry", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("offline"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      chromeDownloadClient.inferFilenameExtension(ALBUM_URL),
+    ).rejects.toBeInstanceOf(Error);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects when the full response cannot be fetched either", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce({ headers: { get: () => null }, status: 206 })
+        .mockRejectedValue(new Error("offline")),
+    );
+
+    await expect(
+      chromeDownloadClient.inferFilenameExtension(ALBUM_URL),
+    ).rejects.toBeInstanceOf(Error);
+  });
+
+  it("drops the full response once its headers are read, so the file is not fetched twice", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        signals.push(init.signal ?? undefined);
+        const ranged = signals.length === 1;
+        return {
+          status: ranged ? 206 : 200,
+          headers: {
+            get: () => (ranged ? null : 'attachment; filename="track.flac"'),
+          },
+        };
+      }),
+    );
+
+    await chromeDownloadClient.inferFilenameExtension(ALBUM_URL);
+
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
+  });
+
   it("throws a rate-limit error on a 429 so the store can retry later", async () => {
     vi.stubGlobal(
       "fetch",
@@ -210,10 +280,12 @@ describe("isEncodingPending", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("blames something other than encoding when the probe itself fails", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  it("blames something other than encoding when the probe itself fails twice", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("offline"));
+    vi.stubGlobal("fetch", fetchMock);
 
     await expect(isEncodingPending(ALBUM_URL)).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -35,10 +35,10 @@ export interface DownloadClient {
 const ENCODING_STATUS = 503;
 export const ENCODING_DEADLINE_MS = 60_000;
 
-const encodingSchedule = Schedule.exponential(Duration.seconds(1)).pipe(
-  Schedule.union(Schedule.spaced(Duration.seconds(8))),
-  Schedule.upTo(Duration.millis(ENCODING_DEADLINE_MS)),
-);
+const encodingSchedule = Schedule.min([
+  Schedule.exponential(Duration.seconds(1)),
+  Schedule.spaced(Duration.seconds(8)),
+]).pipe(Schedule.upTo({ duration: Duration.millis(ENCODING_DEADLINE_MS) }));
 
 const requestFirstByte = (link: string, signal: AbortSignal) =>
   fetch(link, {

@@ -160,7 +160,7 @@ export const downloadCoverArt = (
     client.startDownload({ url: artUrl, filename: artFilename }),
   ).pipe(
     Effect.asVoid,
-    Effect.catchAll((error) =>
+    Effect.catch((error) =>
       Effect.sync(() => {
         captureError(
           error.cause,
@@ -485,7 +485,7 @@ const downloadEffect = (
           config.filenameTemplate,
           dl.format,
         ).pipe(
-          Effect.catchAll((error) =>
+          Effect.catch((error) =>
             error.cause instanceof FilenameRateLimitError ||
             error.cause instanceof EncodingIncompleteError
               ? Effect.fail(error)
@@ -584,7 +584,7 @@ const downloadEffect = (
 
     return finalStatus;
   }).pipe(
-    Effect.catchAll((error) =>
+    Effect.catch((error) =>
       Effect.sync(() => {
         if (error.cause instanceof EncodingIncompleteError) {
           return "preparing" as ItemStatus;
@@ -595,7 +595,7 @@ const downloadEffect = (
         return reportDownloadFailure(dl, error.cause);
       }),
     ),
-    Effect.catchAllDefect((defect) =>
+    Effect.catchDefect((defect) =>
       Effect.sync(() => reportDownloadFailure(dl, toError(defect))),
     ),
   );

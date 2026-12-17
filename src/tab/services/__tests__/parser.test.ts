@@ -1,4 +1,4 @@
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Option } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { track } from "@/shared/analytics";
@@ -111,15 +111,11 @@ const expectErr = <A, E>(exit: Exit.Exit<A, E>): E => {
   if (Exit.isSuccess(exit)) {
     throw new Error("expected failure, got success");
   }
-  const failure = Exit.causeOption(exit);
-  if (failure._tag === "None") {
-    throw new Error("expected cause");
+  const error = Cause.findErrorOption(exit.cause);
+  if (Option.isNone(error)) {
+    throw new Error("expected a typed failure");
   }
-  const cause = failure.value;
-  if (cause._tag !== "Fail") {
-    throw new Error(`unexpected cause type: ${cause._tag}`);
-  }
-  return cause.error;
+  return error.value;
 };
 
 const outcomeOf = (format: Format, data: unknown): PageOutcome =>
