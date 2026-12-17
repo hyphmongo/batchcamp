@@ -5,7 +5,7 @@ import { backgroundStore as store } from "@/storage";
 const getCurrentTab = async () => {
   const tabs = await browser.tabs.query({
     active: true,
-    windowId: browser.windows.WINDOW_ID_CURRENT,
+    currentWindow: true,
   });
 
   return tabs[0];

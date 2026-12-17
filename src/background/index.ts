@@ -195,7 +195,7 @@ const openOrFocusTab = async () => {
         const tab = await browser.tabs.get(tabId);
         await browser.tabs.update(tabId, { active: true });
         if (tab.windowId != null) {
-          await browser.windows.update(tab.windowId, { focused: true });
+          await browser.windows?.update(tab.windowId, { focused: true });
         }
         try {
           await browser.tabs.sendMessage(tabId, { type: "show-settings" });

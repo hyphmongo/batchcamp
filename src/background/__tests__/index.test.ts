@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   tabsUpdate: vi.fn(),
   tabsReload: vi.fn(),
   windowsUpdate: vi.fn(),
+  windowsApi: { current: undefined as object | undefined },
   storeGet: vi.fn(),
   storeSet: vi.fn(),
   createManagedTab: vi.fn(),
@@ -37,7 +38,9 @@ vi.mock("webextension-polyfill", () => ({
       update: mocks.tabsUpdate,
       reload: mocks.tabsReload,
     },
-    windows: { update: mocks.windowsUpdate },
+    get windows() {
+      return mocks.windowsApi.current;
+    },
     runtime: {
       onMessage: {
         addListener: (
@@ -100,6 +103,7 @@ beforeEach(() => {
   mocks.tabsUpdate.mockReset().mockResolvedValue(undefined);
   mocks.tabsReload.mockReset().mockResolvedValue(undefined);
   mocks.windowsUpdate.mockReset().mockResolvedValue(undefined);
+  mocks.windowsApi.current = { update: mocks.windowsUpdate };
   mocks.createManagedTab.mockReset().mockResolvedValue(undefined);
   mocks.captureError.mockReset();
   mocks.addBreadcrumb.mockReset();
@@ -402,6 +406,20 @@ describe("toolbar action opens settings", () => {
 
     expect(mocks.tabsUpdate).toHaveBeenCalledWith(7, { active: true });
     expect(mocks.windowsUpdate).toHaveBeenCalledWith(3, { focused: true });
+    expect(mocks.tabsSendMessage).toHaveBeenCalledWith(7, {
+      type: "show-settings",
+    });
+    expect(mocks.createManagedTab).not.toHaveBeenCalled();
+  });
+
+  it("reveals settings in the existing tab where the windows API is missing", async () => {
+    mocks.windowsApi.current = undefined;
+    mocks.storeGet.mockResolvedValue({ tabId: 7, items: [] });
+    mocks.tabsGet.mockResolvedValue({ id: 7, windowId: 3 });
+
+    await clickAction();
+
+    expect(mocks.tabsUpdate).toHaveBeenCalledWith(7, { active: true });
     expect(mocks.tabsSendMessage).toHaveBeenCalledWith(7, {
       type: "show-settings",
     });

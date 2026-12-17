@@ -13,7 +13,6 @@ const { tabsQuery, tabsCreate, tabsUpdate, getURL, storeSet } = vi.hoisted(
 vi.mock("webextension-polyfill", () => ({
   default: {
     tabs: { query: tabsQuery, create: tabsCreate, update: tabsUpdate },
-    windows: { WINDOW_ID_CURRENT: -2 },
     runtime: { getURL },
   },
 }));
@@ -39,6 +38,10 @@ describe("createManagedTab", () => {
     const id = await createManagedTab("./src/tab/index.html");
 
     expect(id).toBe(42);
+    expect(tabsQuery).toHaveBeenCalledWith({
+      active: true,
+      currentWindow: true,
+    });
     expect(getURL).toHaveBeenCalledWith("./src/tab/index.html");
     expect(tabsCreate).toHaveBeenCalledWith(
       expect.objectContaining({
