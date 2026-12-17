@@ -19,7 +19,12 @@ const API_HOST = "https://eu.i.posthog.com";
 
 type AnalyticsContext = "tab" | "background";
 
+type AnalyticsEvent = { name: string; properties?: Record<string, unknown> };
+
+const MAX_EARLY_EVENTS = 100;
+
 let client: PostHog | null = null;
+let earlyEvents: AnalyticsEvent[] | null = [];
 
 const sanitizeEvent = (event: CaptureResult | null): CaptureResult | null => {
   if (!event) {
@@ -45,6 +50,9 @@ let dataGranted = true;
 const createClient = async (context: AnalyticsContext) => {
   const isTab = context === "tab";
   const distinctID = await getInstallId();
+  if (!appliedEnabled) {
+    return;
+  }
 
   const posthog = new PostHog();
   posthog.init(API_KEY, {
@@ -77,6 +85,7 @@ const createClient = async (context: AnalyticsContext) => {
   });
 
   client = posthog;
+  sendEarlyEvents();
 };
 
 export const initAnalytics = async (context: AnalyticsContext) => {
@@ -99,27 +108,41 @@ export const initAnalytics = async (context: AnalyticsContext) => {
     await createClient(context);
   } catch (error) {
     console.error("[analytics] init failed", error);
+  } finally {
+    earlyEvents = null;
   }
 };
 
 export const track = (event: string, properties?: Record<string, unknown>) => {
+  if (!client) {
+    if (earlyEvents && earlyEvents.length < MAX_EARLY_EVENTS) {
+      earlyEvents.push({ name: event, properties });
+    }
+    return;
+  }
   try {
-    client?.capture(event, properties);
+    client.capture(event, properties);
   } catch (error) {
     console.error("[analytics] capture failed", event, error);
   }
 };
 
-const applyAnalyticsEnabled = (optInEvent?: {
-  name: string;
-  properties?: Record<string, unknown>;
-}) => {
+const sendEarlyEvents = () => {
+  const events = earlyEvents ?? [];
+  earlyEvents = null;
+  for (const { name, properties } of events) {
+    track(name, properties);
+  }
+};
+
+const applyAnalyticsEnabled = (optInEvent?: AnalyticsEvent) => {
   const enabled = configEnabled && dataGranted;
   if (appliedEnabled === enabled) {
     return;
   }
   appliedEnabled = enabled;
   if (!enabled) {
+    earlyEvents = null;
     client?.opt_out_capturing();
     return;
   }
@@ -144,7 +167,7 @@ const applyAnalyticsEnabled = (optInEvent?: {
 
 export const setAnalyticsEnabled = (
   enabled: boolean,
-  optInEvent?: { name: string; properties?: Record<string, unknown> },
+  optInEvent?: AnalyticsEvent,
 ) => {
   configEnabled = enabled;
   applyAnalyticsEnabled(optInEvent);
