@@ -1,4 +1,4 @@
-import { Data, Effect } from "effect";
+import { Data, Effect, Schedule } from "effect";
 
 import { track } from "@/shared/analytics";
 import { addBreadcrumb, captureError } from "@/shared/error-handler";
@@ -220,11 +220,22 @@ const fetchItemHtml = Effect.fnUntraced(
   }),
 );
 
+const PAGE_RETRIES = 3;
+
+const mayPassOnItsOwn = (error: FetchError | HttpError): boolean =>
+  error._tag === "FetchError" || error.status >= 500;
+
 const parseItemPage = Effect.fnUntraced(function* (
   item: ParseInput,
   format: Format,
 ): Effect.fn.Return<PageOutcome, ParseFailure> {
-  const html = yield* fetchItemHtml(item.url);
+  const html = yield* fetchItemHtml(item.url).pipe(
+    Effect.retry({
+      times: PAGE_RETRIES,
+      schedule: Schedule.exponential("5 seconds"),
+      while: mayPassOnItsOwn,
+    }),
+  );
   const data = yield* parseBlob(extractDataBlob(html));
   return yield* parsePage(data, format, item.itemId);
 });

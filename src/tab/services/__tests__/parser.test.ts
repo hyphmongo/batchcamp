@@ -403,12 +403,20 @@ describe("parse reports failures under stable names", () => {
   };
 
   beforeEach(() => {
+    vi.useFakeTimers();
     vi.mocked(captureError).mockClear();
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
+
+  const parseThroughRetries = async () => {
+    const result = parse(item);
+    await vi.runAllTimersAsync();
+    return result;
+  };
 
   const reportedError = () => {
     expect(captureError).toHaveBeenCalledTimes(1);
@@ -423,7 +431,7 @@ describe("parse reports failures under stable names", () => {
       vi.fn().mockResolvedValue({ ok: false, status: 500 }),
     );
 
-    await expect(parse(item)).resolves.toEqual({ kind: "failed" });
+    await expect(parseThroughRetries()).resolves.toEqual({ kind: "failed" });
     expect(reportedError()).toMatchObject({
       name: "Error",
       message: "bandcamp responded 500",
@@ -434,7 +442,7 @@ describe("parse reports failures under stable names", () => {
     const offline = new TypeError("Failed to fetch");
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(offline));
 
-    await expect(parse(item)).resolves.toEqual({ kind: "failed" });
+    await expect(parseThroughRetries()).resolves.toEqual({ kind: "failed" });
     expect(reportedError()).toBe(offline);
   });
 
@@ -679,9 +687,10 @@ describe("parse gives up on an unresponsive Bandcamp", () => {
     await vi.advanceTimersByTimeAsync(44_999);
     expect(abortSignal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    expect(abortSignal?.aborted).toBe(true);
+    await vi.runAllTimersAsync();
 
     await expect(pending).resolves.toEqual({ kind: "failed" });
-    expect(abortSignal?.aborted).toBe(true);
     expect(captureError).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "Error",
