@@ -19,7 +19,6 @@ type BrowserDownload = SavedFile & {
 };
 
 const TAB_ID = 7;
-const DOWNLOAD_TAKES_MS = 1000;
 const BANDCAMP_TAB_ID = 1;
 const NINE_MB = 9 * 1024 * 1024;
 
@@ -38,6 +37,7 @@ let startedDownloads: { id: number; url: string }[] = [];
 let openTabs = new Set<number>();
 let saveFile: (url: string, browserId: number) => SavedFile;
 let canSearch = true;
+let downloadMs = 1000;
 
 const without = <T>(list: T[], entry: T) => {
   const index = list.indexOf(entry);
@@ -83,7 +83,7 @@ const downloads = {
     };
     startedDownloads.push({ id, url });
     records.push(record);
-    setTimeout(() => settle(record, saveFile(url, id)), DOWNLOAD_TAKES_MS);
+    setTimeout(() => settle(record, saveFile(url, id)), downloadMs);
     return id;
   },
   search: async ({ id, state }: { id?: number; state?: string }) => {
@@ -191,9 +191,13 @@ export const browserControl = {
     openTabs = new Set();
     saveFile = () => completeFile;
     canSearch = true;
+    downloadMs = 1000;
   },
   savesFiles: (save: (url: string, browserId: number) => SavedFile) => {
     saveFile = save;
+  },
+  downloadsTake: (ms: number) => {
+    downloadMs = ms;
   },
   cannotSearch: () => {
     canSearch = false;

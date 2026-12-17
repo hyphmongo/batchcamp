@@ -4,6 +4,7 @@ import { splitArtistTitle, stripArtistPrefix } from "@/shared/filename-utils";
 import { formatSizeMb } from "@/shared/format-utils";
 import { IconButton } from "@/shared/IconButton";
 import { calculateProgress, getStatus } from "@/tab/selectors";
+import { canLookUpDownloads } from "@/tab/services/download-support";
 import { useStore } from "@/tab/store";
 import {
   FORMAT_LABELS,
@@ -205,11 +206,13 @@ const buildRowActions = (
     label: "Copy Bandcamp URL",
     onSelect: () => h.copyUrl(itemId),
   });
-  actions.push({
-    label: state.isCompleted ? "Remove from list" : "Cancel",
-    onSelect: () => void h.cancel(itemId),
-    destructive: true,
-  });
+  if (state.isCompleted || canLookUpDownloads) {
+    actions.push({
+      label: state.isCompleted ? "Remove from list" : "Cancel",
+      onSelect: () => void h.cancel(itemId),
+      destructive: true,
+    });
+  }
   if (state.isCompleted) {
     actions.push({
       label: "Delete file from disk",
@@ -225,7 +228,7 @@ const DownloadRow = ({ item, paused, actions }: DownloadRowProps) => {
   const isFailed = status === "failed";
   const isCompleted = status === "completed";
   const isDownloading = status === "downloading" || status === "resolving";
-  const canPause = isDownloading;
+  const canPause = canLookUpDownloads && isDownloading;
   const progress = useStore((s) =>
     Math.round(calculateProgress(item, s.progress)),
   );

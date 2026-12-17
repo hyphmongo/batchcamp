@@ -10,6 +10,7 @@ import { formatSizeMb } from "@/shared/format-utils";
 import { IconButton } from "@/shared/IconButton";
 import { useOverallProgress } from "@/tab/hooks/useOverallProgress";
 import { overallPercentSelector } from "@/tab/selectors";
+import { canLookUpDownloads } from "@/tab/services/download-support";
 import { useStore } from "@/tab/store";
 import type { ListReadoutProps, SizeEstimate } from "./download-types";
 
@@ -38,7 +39,7 @@ const ReadoutActions = ({
   | "onClearAllCompleted"
 >) => {
   const showRetry = !isAllComplete && failedCount > 0;
-  const showPause = !isAllComplete;
+  const showPause = canLookUpDownloads && !isAllComplete;
   const showClear = completedCount > 0;
   if (!showRetry && !showPause && !showClear) {
     return null;

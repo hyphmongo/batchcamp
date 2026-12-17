@@ -198,3 +198,16 @@ describe("sending an order with several releases again", () => {
     ).toHaveLength(1);
   });
 });
+
+describe("a browser that stops answering about its downloads", () => {
+  it("marks the album as failed", async () => {
+    browserControl.cannotSearch();
+    browserControl.downloadsTake(45 * SECOND);
+    await openPurchases(["1"]);
+
+    await downloadOrders("1");
+    await run(MINUTE);
+
+    expect(rowStatuses()).toEqual(["failed"]);
+  });
+});

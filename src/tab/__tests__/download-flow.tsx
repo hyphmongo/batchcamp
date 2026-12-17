@@ -1,6 +1,12 @@
 import "./fake-browser";
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { act } from "react";
 import { vi } from "vitest";
 
@@ -123,6 +129,7 @@ export const startDownloadFlow = () => {
 };
 
 export const stopDownloadFlow = () => {
+  cleanup();
   resetContentDom();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -188,4 +195,15 @@ export const rowStatuses = () =>
 export const pressInTab = async (name: string) => {
   fireEvent.click(tab().getByRole("button", { name }));
   await run(0);
+};
+
+export const buttonInTab = (name: string) =>
+  tab().queryByRole("button", { name });
+
+export const openRowMenu = async (title: string) => {
+  const name = `Actions for ${title}`;
+  await pressInTab(name);
+  return within(screen.getByRole("menu", { name }))
+    .queryAllByRole("menuitem")
+    .map((action) => action.textContent);
 };

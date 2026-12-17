@@ -7,6 +7,7 @@ import {
   type DownloadDelta,
 } from "@/tab/services/browser-adapter";
 import { reportBytes } from "@/tab/services/download-progress";
+import { canLookUpDownloads } from "@/tab/services/download-support";
 import { useStore } from "@/tab/store";
 import { isResolvedItem } from "@/types";
 
@@ -17,6 +18,10 @@ const hasActiveDownloads = (): boolean =>
 
 export const useDownloadProgressUpdater = () => {
   useEffect(() => {
+    if (!canLookUpDownloads) {
+      return;
+    }
+
     let intervalId: ReturnType<typeof setInterval> | null = null;
 
     const handleDownloadChanged = (_delta: DownloadDelta) => {

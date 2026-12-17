@@ -23,6 +23,7 @@ import {
   tryDownload,
 } from "./download-client";
 import { finalizeBytes } from "./download-progress";
+import { canLookUpDownloads } from "./download-support";
 import { sanitizePath } from "./downloader-utils";
 import { parse } from "./parser";
 import { queryStatDownload, type StatOutcome } from "./statdownload";
@@ -137,6 +138,10 @@ const waitForDeferredDownload = (
             resolve(delta.state);
           },
         );
+
+        if (!canLookUpDownloads) {
+          return;
+        }
 
         pollTimer = setInterval(() => {
           void checkState(true);
