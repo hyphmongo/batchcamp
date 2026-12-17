@@ -6,6 +6,7 @@ import { initSentry } from "@/shared/sentry";
 import { backgroundStore as store } from "@/storage";
 import type { Item } from "@/types";
 import { createFilenameRouter } from "./filename-router";
+import { findManagedTab } from "./managed-tab-finder";
 import { createManagedTab } from "./tab-manager";
 
 void initSentry("background");
@@ -19,7 +20,15 @@ const setDownloadShelfEnabled = (enabled: boolean) => {
   }
 };
 
-browser.tabs.onRemoved.addListener(async (tabId: number) => {
+let managedTabLock: Promise<unknown> = Promise.resolve();
+
+const withManagedTabLock = <T>(task: () => Promise<T>): Promise<T> => {
+  const run = managedTabLock.then(task);
+  managedTabLock = run.catch(() => {});
+  return run;
+};
+
+const handleTabRemoved = async (tabId: number) => {
   try {
     const storage = await store.get();
 
@@ -30,12 +39,16 @@ browser.tabs.onRemoved.addListener(async (tabId: number) => {
   } catch (error) {
     captureError(error, { tab: { tabId } }, { operation: "tab_removed" });
   }
-});
+};
 
-let handleNewItemsLock: Promise<void> = Promise.resolve();
+browser.tabs.onRemoved.addListener((tabId: number) =>
+  withManagedTabLock(() => handleTabRemoved(tabId)),
+);
 
 const DELIVERY_BREADCRUMB = "handle_new_items";
 const STORAGE_RETRY_DELAY_MS = 1000;
+const MAX_FOCUS_ATTEMPTS = 5;
+const FOCUS_RETRY_DELAY_MS = 200;
 
 const errorName = (error: unknown): string =>
   error instanceof Error && error.name.length > 0 ? error.name : "unknown";
@@ -60,13 +73,38 @@ const persistItems = async (items: Item[]): Promise<void> => {
   }
 };
 
-const handleNewItems = async (incoming: Item[], source?: string) => {
-  const releaseLock = handleNewItemsLock;
-  let release: () => void;
-  handleNewItemsLock = new Promise((r) => {
-    release = r;
+/** Runs a focus step, retrying briefly and then giving up without an error. */
+const retryFocus = async (focus: () => Promise<unknown>): Promise<void> => {
+  for (let attempt = 1; attempt <= MAX_FOCUS_ATTEMPTS; attempt++) {
+    try {
+      await focus();
+      return;
+    } catch (error) {
+      addBreadcrumb({
+        category: "focus_managed_tab",
+        message: "Focusing the managed tab failed",
+        level: "warning",
+        data: { attempt, error_name: errorName(error) },
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, FOCUS_RETRY_DELAY_MS));
+  }
+};
+
+const openTabForItems = async () => {
+  addBreadcrumb({
+    category: DELIVERY_BREADCRUMB,
+    message: "Opening fresh managed tab",
+    level: "info",
   });
-  await releaseLock;
+  await createManagedTab("./src/tab/index.html");
+};
+
+const handleNewItems = async (
+  incoming: Item[],
+  source?: string,
+  senderTabId?: number,
+) => {
   try {
     track("items_received", {
       count: incoming.length,
@@ -74,19 +112,8 @@ const handleNewItems = async (incoming: Item[], source?: string) => {
     });
     setDownloadShelfEnabled(false);
 
+    const tabId = await findManagedTab(senderTabId);
     const storage = await store.get();
-    let tabId = storage.tabId;
-
-    let tabExists = false;
-    try {
-      if (tabId) {
-        await browser.tabs.get(tabId);
-        tabExists = true;
-      }
-    } catch {
-      tabId = null;
-    }
-
     const items = mergeItems(storage.items, incoming);
     addBreadcrumb({
       category: DELIVERY_BREADCRUMB,
@@ -95,51 +122,33 @@ const handleNewItems = async (incoming: Item[], source?: string) => {
       data: {
         incoming: incoming.length,
         merged: items.length,
-        hadStoredTab: storage.tabId != null,
-        tabExists,
+        hasManagedTab: tabId != null,
       },
     });
     await persistItems(items);
 
-    if (!tabId) {
+    if (tabId == null) {
+      await openTabForItems();
+      return;
+    }
+
+    try {
+      await browser.tabs.sendMessage(tabId, {
+        type: "send-items-to-tab",
+        items,
+      });
+    } catch (deliveryError) {
       addBreadcrumb({
         category: DELIVERY_BREADCRUMB,
-        message: "Opening fresh managed tab",
-        level: "info",
+        message: "Managed tab went away during delivery",
+        level: "warning",
+        data: { error_name: errorName(deliveryError) },
       });
-      await createManagedTab("./src/tab/index.html");
-    } else {
-      try {
-        await browser.tabs.sendMessage(tabId, {
-          type: "send-items-to-tab",
-          items,
-        });
-        await browser.tabs.update(tabId, { active: true });
-      } catch (deliveryError) {
-        addBreadcrumb({
-          category: DELIVERY_BREADCRUMB,
-          message: "Existing tab did not respond; attempting recovery",
-          level: "warning",
-          data: { error_name: errorName(deliveryError) },
-        });
-        try {
-          const tab = await browser.tabs.get(tabId);
-          if (tab.discarded) {
-            await browser.tabs.reload(tabId);
-          }
-          await browser.tabs.update(tabId, { active: true });
-        } catch (recoveryError) {
-          addBreadcrumb({
-            category: DELIVERY_BREADCRUMB,
-            message: "Tab recovery failed; opening fresh managed tab",
-            level: "warning",
-            data: { error_name: errorName(recoveryError) },
-          });
-          await store.set({ tabId: null });
-          await createManagedTab("./src/tab/index.html");
-        }
-      }
+      await store.set({ tabId: null });
+      await openTabForItems();
+      return;
     }
+    await retryFocus(() => browser.tabs.update(tabId, { active: true }));
   } catch (error) {
     setDownloadShelfEnabled(true);
     captureError(
@@ -149,25 +158,33 @@ const handleNewItems = async (incoming: Item[], source?: string) => {
       },
       { operation: "handle_new_items", error_name: errorName(error) },
     );
-  } finally {
-    release!();
   }
+};
+
+const findTabForOpenedPage = async (
+  senderTabId?: number,
+): Promise<number | null> => {
+  const { tabId } = await store.get();
+  if (tabId != null && tabId === senderTabId) {
+    return tabId;
+  }
+  const managedTabId = await findManagedTab();
+  if (managedTabId != null || senderTabId == null) {
+    return managedTabId;
+  }
+  await store.set({ tabId: senderTabId });
+  return senderTabId;
 };
 
 const handleNewTabOpened = async (senderTabId?: number) => {
   try {
-    const storage = await store.get();
-    let tabId = storage.tabId;
+    const tabId = await findTabForOpenedPage(senderTabId);
+    const { items } = await store.get();
 
-    if (!tabId && senderTabId != null) {
-      tabId = senderTabId;
-      await store.set({ tabId });
-    }
-
-    if (tabId && storage.items.length > 0) {
+    if (tabId != null && items.length > 0) {
       await browser.tabs.sendMessage(tabId, {
         type: "send-items-to-tab",
-        items: storage.items,
+        items,
       });
     }
   } catch (error) {
@@ -185,27 +202,27 @@ if (typeof chrome !== "undefined" && chrome.downloads?.onDeterminingFilename) {
   );
 }
 
+const revealSettings = async (tabId: number): Promise<boolean> => {
+  try {
+    await browser.tabs.sendMessage(tabId, { type: "show-settings" });
+  } catch {
+    return false;
+  }
+  await retryFocus(async () => {
+    const tab = await browser.tabs.update(tabId, { active: true });
+    if (tab?.windowId != null) {
+      await browser.windows?.update(tab.windowId, { focused: true });
+    }
+  });
+  return true;
+};
+
 const openOrFocusTab = async () => {
   try {
-    const storage = await store.get();
-    let tabId = storage.tabId;
-
-    if (tabId) {
-      try {
-        const tab = await browser.tabs.get(tabId);
-        await browser.tabs.update(tabId, { active: true });
-        if (tab.windowId != null) {
-          await browser.windows?.update(tab.windowId, { focused: true });
-        }
-        try {
-          await browser.tabs.sendMessage(tabId, { type: "show-settings" });
-        } catch {}
-        return;
-      } catch {
-        tabId = null;
-      }
+    const tabId = await findManagedTab();
+    if (tabId != null && (await revealSettings(tabId))) {
+      return;
     }
-
     await createManagedTab("./src/tab/index.html#settings");
   } catch (error) {
     captureError(error, {}, { operation: "open_or_focus_tab" });
@@ -224,7 +241,7 @@ type WithActionApi = {
 const { action, browserAction } = browser as typeof browser & WithActionApi;
 const actionApi = action ?? browserAction;
 if (actionApi?.onClicked) {
-  actionApi.onClicked.addListener(openOrFocusTab);
+  actionApi.onClicked.addListener(() => withManagedTabLock(openOrFocusTab));
 }
 
 browser.runtime.onMessage.addListener(
@@ -245,11 +262,13 @@ browser.runtime.onMessage.addListener(
     }
 
     if (message.type === "send-items-to-background") {
-      return handleNewItems(message.items, message.source);
+      return withManagedTabLock(() =>
+        handleNewItems(message.items, message.source, sender.tab?.id),
+      );
     }
 
     if (message.type === "tab-opened") {
-      return handleNewTabOpened(sender.tab?.id);
+      return withManagedTabLock(() => handleNewTabOpened(sender.tab?.id));
     }
 
     if (message.type === "track-content-event") {

@@ -95,6 +95,42 @@ const makeItem = (id: string): Item => ({
   format: "mp3-320",
 });
 
+const RECEIVER_MISSING = new Error(
+  "Could not establish connection. Receiving end does not exist.",
+);
+
+const answerOnlyFrom = (...tabIds: number[]) => {
+  mocks.tabsSendMessage.mockImplementation(async (tabId: number) => {
+    if (!tabIds.includes(tabId)) {
+      throw RECEIVER_MISSING;
+    }
+  });
+};
+
+const useStatefulStore = (initial: { tabId: number | null; items: Item[] }) => {
+  let state = initial;
+  mocks.storeGet.mockImplementation(async () => state);
+  mocks.storeSet.mockImplementation(async (value: Partial<typeof state>) => {
+    state = { ...state, ...value };
+  });
+  mocks.createManagedTab.mockImplementation(async () => {
+    state = { ...state, tabId: 20 };
+    return 20;
+  });
+  return { current: () => state };
+};
+
+const withoutRealDelays = async (action: () => unknown) => {
+  vi.useFakeTimers();
+  try {
+    const result = action();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await result;
+  } finally {
+    vi.useRealTimers();
+  }
+};
+
 beforeEach(() => {
   mocks.storeGet.mockReset().mockResolvedValue({ tabId: null, items: [] });
   mocks.storeSet.mockReset().mockResolvedValue(undefined);
@@ -114,7 +150,7 @@ describe("background item delivery", () => {
   it("keeps stored items after sending them to an existing tab", async () => {
     const item = makeItem("a");
     mocks.storeGet.mockResolvedValue({ tabId: 7, items: [] });
-    mocks.tabsGet.mockResolvedValue({ id: 7 });
+    mocks.tabsUpdate.mockResolvedValue({ id: 7, windowId: 3 });
 
     await dispatch({ type: "send-items-to-background", items: [item] });
 
@@ -123,6 +159,7 @@ describe("background item delivery", () => {
       items: [item],
     });
     expect(mocks.storeSet).not.toHaveBeenCalledWith({ items: [] });
+    expect(mocks.windowsUpdate).not.toHaveBeenCalled();
   });
 
   it("keeps stored items after answering tab-opened", async () => {
@@ -279,18 +316,14 @@ describe("background item delivery", () => {
   it("wakes a discarded managed tab and refocuses it instead of dropping the tabId", async () => {
     mocks.storeGet.mockResolvedValue({ tabId: 7, items: [] });
     mocks.tabsGet.mockResolvedValue({ id: 7, discarded: true });
-    mocks.tabsSendMessage.mockRejectedValue(
-      new Error(
-        "Could not establish connection. Receiving end does not exist.",
-      ),
-    );
+    mocks.tabsSendMessage.mockRejectedValueOnce(RECEIVER_MISSING);
 
     await dispatch({
       type: "send-items-to-background",
       items: [makeItem("a")],
     });
 
-    expect(mocks.tabsReload).toHaveBeenCalledWith(7);
+    expect(mocks.tabsReload).toHaveBeenCalledExactlyOnceWith(7);
     expect(mocks.tabsUpdate).toHaveBeenCalledWith(7, { active: true });
     expect(mocks.storeSet).not.toHaveBeenCalledWith({ tabId: null });
     expect(mocks.createManagedTab).not.toHaveBeenCalled();
@@ -299,12 +332,12 @@ describe("background item delivery", () => {
 
   it("refocuses a still-loading managed tab without reloading it", async () => {
     mocks.storeGet.mockResolvedValue({ tabId: 7, items: [] });
-    mocks.tabsGet.mockResolvedValue({ id: 7, discarded: false });
-    mocks.tabsSendMessage.mockRejectedValue(
-      new Error(
-        "Could not establish connection. Receiving end does not exist.",
-      ),
-    );
+    mocks.tabsGet.mockResolvedValue({
+      id: 7,
+      discarded: false,
+      status: "loading",
+    });
+    mocks.tabsSendMessage.mockRejectedValueOnce(RECEIVER_MISSING);
 
     await dispatch({
       type: "send-items-to-background",
@@ -322,11 +355,7 @@ describe("background item delivery", () => {
     mocks.tabsGet
       .mockResolvedValueOnce({ id: 7 })
       .mockRejectedValue(new Error("no tab"));
-    mocks.tabsSendMessage.mockRejectedValue(
-      new Error(
-        "Could not establish connection. Receiving end does not exist.",
-      ),
-    );
+    mocks.tabsSendMessage.mockRejectedValue(RECEIVER_MISSING);
 
     await dispatch({
       type: "send-items-to-background",
@@ -357,6 +386,143 @@ describe("background item delivery", () => {
     expect(mocks.storeSet).not.toHaveBeenCalled();
     expect(mocks.tabsSendMessage).not.toHaveBeenCalled();
     expect(mocks.createManagedTab).not.toHaveBeenCalled();
+  });
+});
+
+describe("managed tab navigated to another page", () => {
+  const clickDownload = (senderTabId: number) =>
+    dispatch(
+      { type: "send-items-to-background", items: [makeItem("a")] },
+      { tab: { id: senderTabId } },
+    );
+
+  const expectFreshTabOnly = () => {
+    expect(mocks.createManagedTab).toHaveBeenCalledExactlyOnceWith(
+      "./src/tab/index.html",
+    );
+    expect(mocks.tabsUpdate).not.toHaveBeenCalled();
+    expect(mocks.captureError).not.toHaveBeenCalled();
+  };
+
+  it.each([
+    ["has finished loading", { status: "complete" }],
+    ["never finishes loading", { status: "loading" }],
+  ])("opens a fresh tab when the other page %s", async (_label, tab) => {
+    const store = useStatefulStore({ tabId: 7, items: [] });
+    mocks.tabsGet.mockResolvedValue({ id: 7, ...tab });
+    answerOnlyFrom();
+
+    await withoutRealDelays(() => clickDownload(12));
+
+    expectFreshTabOnly();
+    expect(mocks.tabsReload).not.toHaveBeenCalled();
+    expect(store.current()).toEqual({ tabId: 20, items: [makeItem("a")] });
+  });
+
+  it("opens a fresh tab at once when the click comes from the stored tab", async () => {
+    useStatefulStore({ tabId: 7, items: [] });
+    mocks.tabsGet.mockResolvedValue({ id: 7, status: "loading" });
+    answerOnlyFrom();
+
+    await clickDownload(7);
+
+    expectFreshTabOnly();
+    expect(mocks.tabsGet).not.toHaveBeenCalled();
+  });
+
+  it("opens a fresh tab at once when the stored tab shows a Bandcamp page", async () => {
+    useStatefulStore({ tabId: 7, items: [] });
+    mocks.tabsGet.mockResolvedValue({
+      id: 7,
+      status: "loading",
+      url: "https://bandcamp.com/about",
+    });
+    answerOnlyFrom();
+
+    await clickDownload(12);
+
+    expectFreshTabOnly();
+    expect(mocks.tabsGet).toHaveBeenCalledOnce();
+  });
+
+  it("opens a fresh tab when a woken tab turns out to hold another page", async () => {
+    useStatefulStore({ tabId: 7, items: [] });
+    mocks.tabsGet
+      .mockResolvedValueOnce({ id: 7, discarded: true })
+      .mockResolvedValue({ id: 7, discarded: false, status: "complete" });
+    answerOnlyFrom();
+
+    await withoutRealDelays(() => clickDownload(12));
+
+    expectFreshTabOnly();
+  });
+
+  it("does not hand a fresh tab items that were delivered while it was deciding", async () => {
+    const store = useStatefulStore({ tabId: 7, items: [makeItem("old")] });
+    mocks.tabsGet.mockResolvedValue({ id: 7, status: "complete" });
+    answerOnlyFrom();
+
+    await withoutRealDelays(() => {
+      const click = clickDownload(12);
+      setTimeout(() => dispatch({ type: "items-delivered" }), 50);
+      return click;
+    });
+
+    expect(store.current().items).toEqual([makeItem("a")]);
+  });
+
+  it("opens one tab when the toolbar icon is clicked during a download click", async () => {
+    useStatefulStore({ tabId: 7, items: [] });
+    mocks.tabsGet.mockResolvedValue({ id: 7, status: "complete" });
+    answerOnlyFrom(20);
+
+    await withoutRealDelays(() =>
+      Promise.all([clickDownload(12), mocks.onClickedListener.current?.()]),
+    );
+
+    expect(mocks.createManagedTab).toHaveBeenCalledOnce();
+  });
+
+  it("delivers to a newly opened batchcamp page and follows it", async () => {
+    const store = useStatefulStore({ tabId: 7, items: [makeItem("a")] });
+    mocks.tabsGet.mockResolvedValue({ id: 7, status: "complete" });
+    answerOnlyFrom(9);
+
+    await withoutRealDelays(() =>
+      dispatch({ type: "tab-opened" }, { tab: { id: 9 } }),
+    );
+
+    expect(mocks.tabsSendMessage).toHaveBeenCalledWith(9, {
+      type: "send-items-to-tab",
+      items: [makeItem("a")],
+    });
+    expect(store.current().tabId).toBe(9);
+    expect(mocks.captureError).not.toHaveBeenCalled();
+  });
+
+  it("follows a newly opened batchcamp page when nothing is waiting", async () => {
+    const store = useStatefulStore({ tabId: 7, items: [] });
+    mocks.tabsGet.mockResolvedValue({ id: 7, status: "complete" });
+    answerOnlyFrom(9);
+
+    await withoutRealDelays(() =>
+      dispatch({ type: "tab-opened" }, { tab: { id: 9 } }),
+    );
+
+    expect(store.current().tabId).toBe(9);
+  });
+
+  it("keeps the stored tab while it still answers", async () => {
+    const store = useStatefulStore({ tabId: 7, items: [makeItem("a")] });
+    answerOnlyFrom(7, 9);
+
+    await dispatch({ type: "tab-opened" }, { tab: { id: 9 } });
+
+    expect(mocks.tabsSendMessage).toHaveBeenCalledWith(7, {
+      type: "send-items-to-tab",
+      items: [makeItem("a")],
+    });
+    expect(store.current().tabId).toBe(7);
   });
 });
 
@@ -400,7 +566,7 @@ describe("toolbar action opens settings", () => {
 
   it("focuses the existing tab and reveals settings", async () => {
     mocks.storeGet.mockResolvedValue({ tabId: 7, items: [] });
-    mocks.tabsGet.mockResolvedValue({ id: 7, windowId: 3 });
+    mocks.tabsUpdate.mockResolvedValue({ id: 7, windowId: 3 });
 
     await clickAction();
 
@@ -415,7 +581,7 @@ describe("toolbar action opens settings", () => {
   it("reveals settings in the existing tab where the windows API is missing", async () => {
     mocks.windowsApi.current = undefined;
     mocks.storeGet.mockResolvedValue({ tabId: 7, items: [] });
-    mocks.tabsGet.mockResolvedValue({ id: 7, windowId: 3 });
+    mocks.tabsUpdate.mockResolvedValue({ id: 7, windowId: 3 });
 
     await clickAction();
 
@@ -424,6 +590,20 @@ describe("toolbar action opens settings", () => {
       type: "show-settings",
     });
     expect(mocks.createManagedTab).not.toHaveBeenCalled();
+  });
+
+  it("opens a new settings tab when the stored tab holds another page", async () => {
+    useStatefulStore({ tabId: 7, items: [] });
+    mocks.tabsGet.mockResolvedValue({ id: 7, windowId: 3, status: "complete" });
+    answerOnlyFrom();
+
+    await withoutRealDelays(clickAction);
+
+    expect(mocks.createManagedTab).toHaveBeenCalledExactlyOnceWith(
+      "./src/tab/index.html#settings",
+    );
+    expect(mocks.tabsUpdate).not.toHaveBeenCalled();
+    expect(mocks.windowsUpdate).not.toHaveBeenCalled();
   });
 
   it("opens a new settings tab when none exists", async () => {
