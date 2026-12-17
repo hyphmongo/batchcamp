@@ -96,6 +96,17 @@ const orderIdOf = (id: string): string => id.split(":").slice(0, 2).join(":");
 
 const isSplitFromOrder = (id: string): boolean => orderIdOf(id) !== id;
 
+const splitIdsByOrder = (ids: Iterable<string>): Map<string, string[]> => {
+  const byOrder = new Map<string, string[]>();
+  for (const id of ids) {
+    if (isSplitFromOrder(id)) {
+      const orderId = orderIdOf(id);
+      byOrder.set(orderId, [...(byOrder.get(orderId) ?? []), id]);
+    }
+  }
+  return byOrder;
+};
+
 const recordDownloadHistory = (id: string) => {
   void addToDownloadHistory(id).then((count) => {
     if (count != null) {
@@ -142,6 +153,20 @@ const requeueItemForRetry = (draft: State, id: string) => {
     }
   } else {
     item.status = "pending";
+  }
+};
+
+const requeueFailedSplits = (
+  draft: State,
+  splitIds: string[],
+  url: string | undefined,
+) => {
+  for (const id of splitIds) {
+    const split = draft.items.get(id);
+    if (split?.status === "failed") {
+      split.url = url ?? split.url;
+      requeueItemForRetry(draft, id);
+    }
   }
 };
 
@@ -266,9 +291,15 @@ export const useStore = create<State>()(
       set(
         produce((draft: State) => {
           const fallbackFormat = get().config.format;
+          const splitIds = splitIdsByOrder(get().items.keys());
           for (const item of items) {
             const format = item.format ?? fallbackFormat;
             const compositeId = makeItemId(item.id, format);
+            const alreadySplit = splitIds.get(compositeId);
+            if (alreadySplit) {
+              requeueFailedSplits(draft, alreadySplit, item.url);
+              continue;
+            }
             const existing = draft.items.get(compositeId);
             if (existing && existing.status !== "failed") {
               continue;

@@ -160,3 +160,41 @@ describe("an order with several releases whose links have expired", () => {
     expect(rowStatuses()).toEqual(["done", "done"]);
   });
 });
+
+describe("sending an order with several releases again", () => {
+  it("does not download the releases twice", async () => {
+    bandcamp.answersPages(async (_url, serial) => orderPage([11, 12], serial));
+    await openPurchases(["1"]);
+    await downloadOrders("1");
+    await run(MINUTE);
+
+    await downloadOrders("1");
+    await run(MINUTE);
+
+    expect(rowStatuses()).toEqual(["done", "done"]);
+    expect(browserControl.startedUrls()).toHaveLength(2);
+  });
+
+  it("downloads only the release that failed", async () => {
+    let refused = true;
+    bandcamp.answersPages(async (_url, serial) => orderPage([11, 12], serial));
+    browserControl.savesFiles((url) =>
+      refused && url.includes("/12?")
+        ? { state: "interrupted", error: "SERVER_FORBIDDEN" }
+        : completeFile,
+    );
+    await openPurchases(["1"]);
+    await downloadOrders("1");
+    await run(5 * MINUTE);
+    expect(rowStatuses()).toEqual(["done", "failed"]);
+    refused = false;
+
+    await downloadOrders("1");
+    await run(MINUTE);
+
+    expect(rowStatuses()).toEqual(["done", "done"]);
+    expect(
+      browserControl.startedUrls().filter((url) => url.includes("/11?")),
+    ).toHaveLength(1);
+  });
+});
