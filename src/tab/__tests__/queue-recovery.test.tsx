@@ -9,9 +9,11 @@ import {
   respond,
   rowStatuses,
   run,
+  SECOND,
   startDownloadFlow,
   stopDownloadFlow,
 } from "./download-flow";
+import { browserControl } from "./fake-browser";
 
 vi.mock("@/shared/analytics", () => ({
   initAnalytics: vi.fn(),
@@ -72,5 +74,37 @@ describe("a bandcamp page that fails", () => {
 
     expect(rowStatuses()).toEqual(["failed"]);
     expect(bandcamp.pageRequestCount()).toBe(1);
+  });
+});
+
+describe("clicking download again for the same order", () => {
+  it("downloads it when it had failed", async () => {
+    bandcamp.answersPages(async (_url, serial) =>
+      serial === 1 ? respond(404) : orderPage([11], serial),
+    );
+    await openPurchases(["1"]);
+    await downloadOrders("1");
+    await run(MINUTE);
+    expect(rowStatuses()).toEqual(["failed"]);
+
+    await downloadOrders("1");
+    await run(MINUTE);
+
+    expect(rowStatuses()).toEqual(["done"]);
+  });
+
+  it.each([
+    ["is still running", SECOND / 2],
+    ["is done", MINUTE],
+  ])("does not download it twice when it %s", async (_name, waited) => {
+    await openPurchases(["1"]);
+    await downloadOrders("1");
+    await run(waited);
+
+    await downloadOrders("1");
+    await run(MINUTE);
+
+    expect(rowStatuses()).toEqual(["done"]);
+    expect(browserControl.startedUrls()).toHaveLength(1);
   });
 });

@@ -265,9 +265,14 @@ export const useStore = create<State>()(
           for (const item of items) {
             const format = item.format ?? fallbackFormat;
             const compositeId = makeItemId(item.id, format);
-            if (draft.items.has(compositeId)) {
+            const existing = draft.items.get(compositeId);
+            if (existing && existing.status !== "failed") {
               continue;
             }
+            if (existing && isResolvedItem(existing)) {
+              detachDownloadIndexes(draft, existing);
+            }
+            draft.pausedItemIds.delete(compositeId);
             draft.items.set(compositeId, {
               ...item,
               id: compositeId,
