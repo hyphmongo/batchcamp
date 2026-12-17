@@ -397,6 +397,77 @@ describe("parse surfaces non-OK fetch responses", () => {
   });
 });
 
+describe("parse reports failures under stable names", () => {
+  const item: PendingItem = {
+    id: "i1",
+    title: "Album",
+    status: "pending",
+    url: "https://bandcamp.com/download/x",
+    format: "flac",
+  };
+
+  beforeEach(() => {
+    vi.mocked(captureError).mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const reportedError = () => {
+    expect(captureError).toHaveBeenCalledTimes(1);
+    const [error, , tags] = vi.mocked(captureError).mock.calls[0]!;
+    expect(tags).toEqual({ operation: "parse_bandcamp_data" });
+    return error;
+  };
+
+  it("reports a server error with its status", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: false, status: 500 }),
+    );
+
+    await expect(parse(item)).resolves.toEqual({ kind: "failed" });
+    expect(reportedError()).toMatchObject({
+      name: "Error",
+      message: "bandcamp responded 500",
+    });
+  });
+
+  it("reports a network error as the browser raised it", async () => {
+    const offline = new TypeError("Failed to fetch");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(offline));
+
+    await expect(parse(item)).resolves.toEqual({ kind: "failed" });
+    expect(reportedError()).toBe(offline);
+  });
+
+  it("fails the item and reports the error when reading the page throws", async () => {
+    vi.stubGlobal(
+      "DOMParser",
+      class {
+        parseFromString() {
+          throw new TypeError("unexpected");
+        }
+      },
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: () => Promise.resolve(""),
+      }),
+    );
+
+    await expect(parse(item)).resolves.toEqual({ kind: "failed" });
+    expect(reportedError()).toMatchObject({
+      name: "TypeError",
+      message: "unexpected",
+    });
+  });
+});
+
 describe("parse signals a Bandcamp schema change", () => {
   const item: PendingItem = {
     id: "i1",
@@ -606,10 +677,23 @@ describe("parse gives up on an unresponsive Bandcamp", () => {
       }),
     );
 
+    vi.mocked(captureError).mockClear();
+
     const pending = parse(item);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(abortSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
 
     await expect(pending).resolves.toEqual({ kind: "failed" });
     expect(abortSignal?.aborted).toBe(true);
+    expect(captureError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Error",
+        message: "bandcamp did not respond within 45 seconds",
+      }),
+      expect.anything(),
+      { operation: "parse_bandcamp_data" },
+      undefined,
+    );
   });
 });

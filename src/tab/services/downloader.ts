@@ -450,6 +450,15 @@ export const createDownloader =
   (dl: Download): Promise<ItemStatus> =>
     Effect.runPromise(downloadEffect(client, awaitCompletion, dl, regenerate));
 
+const reportDownloadFailure = (dl: Download, cause: Error): ItemStatus => {
+  captureError(
+    cause,
+    { download: { id: dl.id, url: dl.url } },
+    { operation: "download_file" },
+  );
+  return "failed";
+};
+
 const downloadEffect = (
   client: DownloadClient,
   awaitCompletion: AwaitCompletion,
@@ -583,13 +592,11 @@ const downloadEffect = (
         if (error.cause instanceof FilenameRateLimitError) {
           return "rate_limited" as ItemStatus;
         }
-        captureError(
-          error.cause,
-          { download: { id: dl.id, url: dl.url } },
-          { operation: "download_file" },
-        );
-        return "failed" as ItemStatus;
+        return reportDownloadFailure(dl, error.cause);
       }),
+    ),
+    Effect.catchAllDefect((defect) =>
+      Effect.sync(() => reportDownloadFailure(dl, toError(defect))),
     ),
   );
 };

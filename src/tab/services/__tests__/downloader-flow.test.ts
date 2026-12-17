@@ -258,6 +258,46 @@ describe("download() — client errors surface as failed status", () => {
   });
 });
 
+describe("download() — unexpected throws surface as failed status", () => {
+  const unexpected = () => {
+    throw new TypeError("unexpected");
+  };
+
+  beforeEach(() => {
+    vi.mocked(captureError).mockClear();
+    setConfig({ downloadArtwork: false });
+  });
+
+  it("fails the item when the client throws instead of rejecting", async () => {
+    const { client } = makeRecordingClient({ startDownload: unexpected });
+
+    await expect(
+      createDownloader(client, immediateCompletion)(makeDownload()),
+    ).resolves.toBe("failed");
+    expect(captureError).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails the item and reports the error when our own bookkeeping throws", async () => {
+    const original = useStore.getState().updateDownloadBrowserId;
+    useStore.setState({ updateDownloadBrowserId: unexpected });
+    const { client } = makeRecordingClient();
+
+    const result = createDownloader(
+      client,
+      immediateCompletion,
+    )(makeDownload()).finally(() =>
+      useStore.setState({ updateDownloadBrowserId: original }),
+    );
+
+    await expect(result).resolves.toBe("failed");
+    expect(captureError).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "TypeError", message: "unexpected" }),
+      expect.anything(),
+      { operation: "download_file" },
+    );
+  });
+});
+
 describe("download() — progress keyed by store item id", () => {
   beforeEach(() => {
     resetProgress();

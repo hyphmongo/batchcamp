@@ -317,6 +317,17 @@ export const parse = async (item: ParseInput): Promise<ParseResult> => {
             return { kind: "rateLimited" };
           }),
         ),
+        Effect.catchAllDefect((defect) =>
+          Effect.sync((): ParseResult => {
+            captureError(
+              toError(defect),
+              { parser: { url: item.url, format } },
+              { operation: "parse_bandcamp_data" },
+            );
+            succeeded();
+            return { kind: "failed" };
+          }),
+        ),
       ),
     );
   } finally {
