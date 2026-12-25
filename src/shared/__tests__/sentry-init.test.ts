@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   initOptions: {
     current: null as null | {
       beforeSend?: (event: ErrorEvent) => ErrorEvent | null;
+      dataCollection?: Record<string, unknown>;
+      integrations?: Array<{ name: string }>;
     },
   },
 }));
@@ -37,14 +39,19 @@ vi.mock("@/shared/data-collection", () => ({
   },
 }));
 
-vi.mock("@sentry/browser", () => ({
+vi.mock("@sentry/browser", async (importOriginal) => ({
   init: (options: never) => {
     mocks.initOptions.current = options;
   },
   setTag: vi.fn(),
   setUser: mocks.setUser,
-  getDefaultIntegrations: () => [],
+  getDefaultIntegrations: (
+    await importOriginal<typeof import("@sentry/browser")>()
+  ).getDefaultIntegrations,
   BrowserClient: class {
+    constructor(options: never) {
+      mocks.initOptions.current = options;
+    }
     init() {}
   },
   Scope: class {
@@ -178,5 +185,40 @@ describe("initSentry anonymous install id", () => {
     await initSentry("background");
 
     expect(mocks.setUser).toHaveBeenCalledWith({ id: "install-123" });
+  });
+});
+
+describe("initSentry data collection", () => {
+  it.each(["background", "content"] as const)(
+    "keeps personal data out of %s crash reports",
+    async (context) => {
+      mocks.configGet.mockResolvedValue({ crashReportsEnabled: true });
+
+      await initSentry(context);
+
+      expect(mocks.initOptions.current?.dataCollection).toMatchObject({
+        userInfo: false,
+        cookies: false,
+        httpBodies: [],
+      });
+    },
+  );
+});
+
+describe("initSentry in a Bandcamp page", () => {
+  it("installs only integrations that leave the page's globals alone", async () => {
+    mocks.configGet.mockResolvedValue({ crashReportsEnabled: true });
+
+    await initSentry("content");
+
+    expect(
+      mocks.initOptions.current?.integrations?.map(({ name }) => name),
+    ).toEqual([
+      "EventFilters",
+      "LinkedErrors",
+      "Dedupe",
+      "HttpContext",
+      "CultureContext",
+    ]);
   });
 });

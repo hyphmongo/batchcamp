@@ -15,11 +15,11 @@ export const browserTest = {
   globals: true,
   setupFiles: "./vitest.setup.browser.ts",
   include: ["src/**/*.test.tsx"],
+  api: { host: "127.0.0.1" },
   browser: {
     enabled: true,
     provider: playwright(),
     headless: true,
-    api: { host: "127.0.0.1" },
     instances: [{ browser: "chromium" as const }],
   },
 };

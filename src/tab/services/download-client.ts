@@ -31,9 +31,7 @@ export class DownloadError extends Data.TaggedError("DownloadError")<{
 }> {}
 
 export type DownloadFailure =
-  | DownloadError
-  | EncodingIncompleteError
-  | FilenameRateLimitError;
+  DownloadError | EncodingIncompleteError | FilenameRateLimitError;
 
 export const tryDownload = <T>(attempt: () => Promise<T>) =>
   Effect.tryPromise({

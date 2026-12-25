@@ -85,7 +85,7 @@ const queuePendingItems = (queue: PQueue, pendingItems: Item[]) => {
   );
 
   for (const item of toQueue) {
-    queue.add(() => resolvePendingItem(item), {
+    void queue.add(() => resolvePendingItem(item), {
       priority: PARSE_PRIORITY,
     });
   }
@@ -189,7 +189,7 @@ export const useDownloadMessageListener = ({ queue }: DownloadContext) => {
 
         for (const item of toQueue) {
           if (isResolvedItem(item)) {
-            queue.add(
+            void queue.add(
               async () => {
                 const storeItem = useStore.getState().items.get(item.id);
 

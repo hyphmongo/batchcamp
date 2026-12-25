@@ -1,5 +1,6 @@
 import {
   BrowserClient,
+  type BrowserOptions,
   defaultStackParser,
   type ErrorEvent,
   getDefaultIntegrations,
@@ -24,12 +25,27 @@ import { scrubUrls } from "./sanitize";
 const DSN =
   "https://e745cbdff7424075b8bbb1bd27a480cf@o1332246.ingest.sentry.io/6596634";
 
+const DENIED_KEYS = { deny: ["forwarded", "-ip", "remote-", "via", "-user"] };
+
+const DATA_COLLECTION: BrowserOptions["dataCollection"] = {
+  userInfo: false,
+  cookies: false,
+  httpHeaders: DENIED_KEYS,
+  httpBodies: [],
+  urlQueryParams: DENIED_KEYS,
+  genAI: { inputs: false, outputs: false },
+  databaseQueryData: false,
+  queues: false,
+  graphQL: { document: false, variables: false },
+};
+
 type SentryContext = "tab" | "popup" | "content" | "background";
 
 const GLOBAL_STATE_INTEGRATIONS = [
   "BrowserApiErrors",
   "BrowserSession",
   "Breadcrumbs",
+  "Console",
   "ConversationId",
   "GlobalHandlers",
   "FunctionToString",
@@ -87,7 +103,7 @@ const initContentSentry = (installId: string) => {
     transport: makeFetchTransport,
     stackParser: defaultStackParser,
     integrations,
-    sendDefaultPii: false,
+    dataCollection: DATA_COLLECTION,
     beforeSend,
     release: `batchcamp@${browser.runtime.getManifest().version}`,
     environment:
@@ -116,7 +132,7 @@ const applyContextTags = (
 const initIsolatedSentry = (context: SentryContext, installId: string) => {
   init({
     dsn: DSN,
-    sendDefaultPii: false,
+    dataCollection: DATA_COLLECTION,
     beforeSend,
     release: `batchcamp@${browser.runtime.getManifest().version}`,
     environment:

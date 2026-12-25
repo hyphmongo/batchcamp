@@ -36,7 +36,7 @@ export default defineConfig({
         name: process.env.npm_package_version,
       },
       sourcemaps: {
-        filesToDeleteAfterUpload: ["./dist/**/*.map"],
+        delete: true,
       },
       bundleSizeOptimizations: {
         excludeDebugStatements: true,
